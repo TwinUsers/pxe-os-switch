@@ -87,6 +87,7 @@ cat > /mnt/etc/rc.conf <<EOF
 rc_configured=YES
 hostname="__HOSTNAME__"
 dhcpcd=YES   # DHCP IPv4 + IPv6 autoconfig (SLAAC/DHCPv6), DNS from DHCP
+dhcpcd_flags=""
 sshd=YES
 ntpd=YES
 wscons=YES

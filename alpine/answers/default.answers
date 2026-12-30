@@ -35,11 +35,11 @@ APKREPOSOPTS="https://dl-cdn.alpinelinux.org/alpine/v3.18/main https://dl-cdn.al
 # Admin user: set by switch.sh --user (placeholder until setup runs).
 # Password login (console + SSH), no SSH key. Hash set by switch.sh
 # --password/PXE_PASSWORD; the installer refuses the placeholder.
-USEROPTS="-a -u -g audio,input,video,netdev __ADMIN_USER__"
+USEROPTS="-a -u __ADMIN_USER__"  # -a = admin (wheel/doas); no extra groups
 export USER_PASSWORD_HASH='REPLACE_WITH_PASSWORD_HASH'
 
 SSHDOPTS="openssh"
-NTPOPTS="chrony"
+NTPOPTS="none"  # minimal: no NTP daemon (add chrony later if wanted)
 
 # Traditional disk install with GRUB (BIOS, i386-pc) instead of Syslinux.
 export BOOTLOADER=grub
@@ -81,6 +81,10 @@ if [ -n "$hash" ] && [ -f "$root/etc/shadow" ]; then
         cat "$root/etc/shadow.new" > "$root/etc/shadow" && rm -f "$root/etc/shadow.new"
 fi
 
+# Guarantee networking at boot: networking service in boot runlevel
+# (setup-interfaces normally adds it; make it explicit, idempotent).
+mkdir -p "$root/etc/runlevels/boot"
+ln -sf /etc/init.d/networking "$root/etc/runlevels/boot/networking"
 # resolv.conf left to the DHCP client (DNS from DHCP)
 
 # Lock the empty root password created by setup-alpine -e.

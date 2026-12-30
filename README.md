@@ -43,9 +43,25 @@ i386 builds suit old 32-bit hardware; amd64 needs a 64-bit CPU.
 Debian 12 i386 has no SSE2 requirement. Alpine current needs SSE2, hence 3.18 (end-of-life, LAN
 only). Ubuntu's installer needs 2 GB+ RAM and fetches its ISO.
 
+Every install is **minimal packages with SSH access**: base/core system
+only (no desktop, no tasksel/extra groups), plus openssh server enabled
+at boot with password login for the admin user, sudo/doas, and a DHCP
+client. Per OS: NetBSD sets base/etc/kern/modules; OpenBSD base+man;
+Debian no tasksel, openssh-server+sudo only; Ubuntu openssh-server only;
+Arch pacstrap base+kernel+firmware+grub+dhcpcd+openssh+sudo; Fedora/
+Rocky/Alma/CentOS kickstart @core+openssh-server+sudo, firewall ssh-only;
+Alpine base sys install + openssh, no NTP daemon; NixOS base config +
+openssh, no extra packages. Proxmox VE is the exception: it installs the
+full hypervisor stack by design. Where a firewall is configured
+(RHEL family), ssh is explicitly allowed.
+
 Every install lands the same: the `--user` admin account with the
-password you gave, DHCP IPv4 + IPv6 autoconfig (SLAAC/DHCPv6), DNS from
-DHCP, sshd on, Europe/London. No static IP anywhere on the installed
+password you gave, **networking enabled at boot** (interface up
+automatically, DHCP IPv4 + IPv6 autoconfig SLAAC/DHCPv6, DNS from DHCP,
+no manual steps — dhcpcd on NetBSD/Arch/NixOS, hostname.if dhcp+autoconf
+on OpenBSD, ifupdown networking service on Alpine/Debian, netplan/
+networkd on Ubuntu, NetworkManager on Fedora/Rocky/Alma/CentOS),
+sshd on, Europe/London. No static IP anywhere on the installed
 system — find the machine in your router's lease list to SSH in. (The
 NetBSD kit's dnsmasq still hands the target a fixed lease *during* PXE
 install; that's install-time addressing only.) For an amd64 target that

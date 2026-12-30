@@ -13,6 +13,7 @@ __GRUB_CONFIG__
   networking.hostName = "__HOSTNAME__";
   # DHCP IPv4 + IPv6 autoconfig via dhcpcd (NixOS default backend).
   networking.useDHCP = true;
+  networking.dhcpcd.enable = true;
 
   time.timeZone = "__TIMEZONE__";
   i18n.defaultLocale = "en_GB.UTF-8";
@@ -27,7 +28,10 @@ __GRUB_CONFIG__
   # administer via sudo from the wheel user above.
   security.sudo.wheelNeedsPassword = true;
 
-  services.openssh.enable = true;
+  services.openssh = {
+    enable = true;
+    settings.PasswordAuthentication = true;
+  };
 
   swapDevices = [ { device = "/swapfile"; size = 2048; } ];
 

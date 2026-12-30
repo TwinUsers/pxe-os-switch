@@ -42,3 +42,5 @@ Root has the same password as that user (NetBSD base has no doas/sudo),
 so `su -` from it works.
 
 Firmware: BIOS only (both arches); `--firmware uefi` is refused. Native bootblocks, not GRUB.
+
+Minimal sets only, sshd enabled at boot with password login for the admin user.

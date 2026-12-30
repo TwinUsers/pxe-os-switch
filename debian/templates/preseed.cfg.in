@@ -4,6 +4,7 @@ d-i keyboard-configuration/xkb-keymap select gb
 d-i console-keymaps-at/keymap select gb
 
 # DHCP IPv4; IPv6 by autoconfig (SLAAC) on the installed system.
+d-i netcfg/enable boolean true
 d-i netcfg/choose_interface select auto
 d-i netcfg/get_hostname string __HOSTNAME__
 d-i netcfg/get_domain string lan
@@ -45,3 +46,15 @@ d-i grub-installer/bootdev string /dev/sda
 
 
 d-i finish-install/reboot_in_progress note
+
+# Guarantee networking at boot: netcfg writes the DHCPv4 stanza; add an
+# explicit inet6 auto (SLAAC + stateless DHCPv6 for DNS) stanza for the
+# same interface if netcfg didn't, and make sure it's auto/allow-hotplug.
+d-i preseed/late_command string \
+  iface=$(awk '/^iface .* inet dhcp/ {print $2; exit}' /target/etc/network/interfaces); \
+  if [ -n "$iface" ]; then \
+    grep -q "^iface $iface inet6" /target/etc/network/interfaces || \
+      printf 'iface %s inet6 auto\n' "$iface" >> /target/etc/network/interfaces; \
+    grep -qE "^(auto|allow-hotplug) $iface" /target/etc/network/interfaces || \
+      printf 'allow-hotplug %s\n' "$iface" >> /target/etc/network/interfaces; \
+  fi

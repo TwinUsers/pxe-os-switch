@@ -18,7 +18,7 @@ How it works:
 3. Install mode: autoinstall fetches `http://<server>/install.conf`
    (port 80 - autoinstall hardcodes it, so this kit's nginx listens
    on 80, not 8080) and installs unattended: whole-disk MBR,
-   autopartition layout, sets (bsd, bsd.mp, base/comp/man/game +
+   autopartition layout, sets (bsd, bsd.mp, base/man +
    local site set) over HTTP from this server, verified against
    SHA256.sig by the installer. Probe mode serves no install.conf,
    so you get the interactive installer, disk untouched.
@@ -35,3 +35,5 @@ with `--install` still armed, a PXE boot reinstalls and erases again.
 Caveats: not hardware-tested. First disk is the installer's default
 root disk; multi-disk targets, probe first and check. install.conf
 contains the password hash over plain HTTP - LAN only.
+
+Minimal sets only, sshd enabled at boot with password login for the admin user.

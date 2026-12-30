@@ -4,7 +4,7 @@ text
 lang en_GB.UTF-8
 keyboard --xlayouts='gb'
 timezone __TIMEZONE__ --utc
-network --device=link --bootproto=dhcp --ipv6=auto --activate --hostname=__HOSTNAME__
+network --device=link --bootproto=dhcp --ipv6=auto --activate --onboot=yes --hostname=__HOSTNAME__
 url --url="__REPO_URL__"
 repo --name=AppStream --baseurl="__APPSTREAM_URL__"
 eula --agreed
@@ -14,7 +14,7 @@ rootpw --lock
 user --name=__ADMIN_USER__ --groups=wheel --password=__ADMIN_PASSWORD_HASH__ --iscrypted
 firewall --enabled --service=ssh
 selinux --enforcing
-services --enabled="sshd"
+services --enabled="sshd,NetworkManager"
 zerombr
 clearpart --all --initlabel
 # autopart follows the firmware the target booted in: UEFI -> GPT + ESP,
@@ -25,7 +25,9 @@ bootloader --append="console=tty0"
 reboot
 
 %packages
-@^minimal-environment
+# @core is the smallest bootable group (minimal-environment adds extras)
+@core
 openssh-server
+NetworkManager
 sudo
 %end

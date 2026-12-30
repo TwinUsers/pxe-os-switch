@@ -10,7 +10,7 @@ sudo ./switch.sh netbsd  --user alice [--arch i386|amd64]       [--release X] [-
 sudo ./switch.sh alpine  --user alice [--arch amd64|i386] [--release X] [--install]
 sudo ./switch.sh debian  --user alice [--arch i386|amd64] [--release X] [--install]
 sudo ./switch.sh ubuntu  --user alice [--arch amd64]      [--release X] [--install]
-sudo ./switch.sh arch    [--arch amd64]         [--release X] [--install]
+sudo ./switch.sh arch    --user alice [--arch amd64]         [--release X] [--install]
 sudo ./switch.sh fedora  --user alice [--arch amd64]      [--release X] [--install]
 sudo ./switch.sh proxmox --user alice [--arch amd64]      [--release X] [--install]
 sudo ./switch.sh rocky   [--arch amd64]         [--release X] [--install]
@@ -146,6 +146,33 @@ Per-OS details and caveats: each subfolder's README.md
 (netbsd also has INSTRUCTIONS.md). Only the NetBSD i386 path is proven on
 hardware; NetBSD amd64 uses the same BIOS pxeboot (shipped in the amd64
 release tree) with amd64 kernel/sets, render-checked only; the rest are syntax/render-checked, not hardware-tested.
+
+## Setup variables
+
+All options go to `./switch.sh <os> ...`. Nothing is baked in:
+no default user, password, MAC, hostname (except OS name), or server IP.
+
+| Variable | Values | Default | Meaning |
+|---|---|---|---|
+| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` | — (required) | Installer to serve |
+| `--user NAME` | username | — (required) | Admin user created on the installed system (sudo/doas via wheel) |
+| `--password PASS` | password | — (required*) | That user's password. Prefer `PXE_PASSWORD` env (below) |
+| `PXE_PASSWORD` (env) | password | — (required*) | Same as `--password`, kept out of shell history: `sudo PXE_PASSWORD='...' ./switch.sh ...` |
+| `--install` | flag | off (probe) | Off: installer boots, disk untouched. On: next PXE boot erases disk and installs unattended |
+| `--arch` | `i386` \| `amd64` | per OS (see matrix) | Target CPU architecture; unsupported combos refuse |
+| `--release X` | version | latest/current per OS | OS release to install (e.g. debian `12`, fedora `45`, nixos `26.11`, arch `latest`) |
+| `--firmware` | `auto` \| `bios` \| `uefi` | `auto` | Boot firmware / GRUB mode; partition scheme follows (UEFI=GPT+ESP, BIOS=MBR). NetBSD/OpenBSD/i386: BIOS only. Ubuntu: auto only |
+| `--hostname NAME` | DNS label | OS name (NetBSD: from DHCP) | Installed system hostname |
+| `--ip A.B.C.D[/NN]` | IPv4 / CIDR | DHCP | Static IPv4 for installed system (default /24); IPv6 stays autoconf. Keep outside router DHCP pool or reserve it |
+| `--gateway A.B.C.D` | IPv4 | detected default route | Gateway/DNS for static `--ip` installs |
+| `--ssh-key FILE` | public key file | none | Key installed in admin user's `~/.ssh/authorized_keys` |
+| `--ssh-password-auth` | `yes` \| `no` | `yes` | `no` = key-only SSH login (requires `--ssh-key`) |
+| `--mac AA:BB:CC:DD:EE:FF` | MAC address | none | Target MAC. Required for NetBSD/OpenBSD (their dnsmasq serves DHCP only to that machine); ignored by other OSes |
+| `--server-ip A.B.C.D` | IPv4 | auto-detected | PXE server address (override detection, e.g. on a Pi) |
+| `--interface NAME` | interface | auto-detected | PXE server network interface (e.g. `eth0`) |
+| `PXE_IP` / `PXE_INTERFACE` (env) | IPv4 / interface | auto-detected | Env equivalents of `--server-ip` / `--interface` |
+
+\* Password is required one way or the other: `--password` or `PXE_PASSWORD`.
 
 ## Examples
 

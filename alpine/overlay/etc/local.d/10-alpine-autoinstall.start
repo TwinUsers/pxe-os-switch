@@ -1,0 +1,148 @@
+#!/bin/sh
+# Runs from the Alpine live system via OpenRC's local service.
+# Downloads an answer file from the PXE server and installs to disk.
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+if [ -e /dev/console ]; then
+    exec >/dev/console 2>&1 </dev/console
+fi
+
+log() {
+    printf '\n[alpine-autoinstall] %s\n' "$*"
+}
+
+mac=
+status() {
+    # Progress ping for headless installs; watch on the PXE server with
+    # journalctl -u alpine-pxe-watcher -f
+    [ -n "$mac" ] && wget -T 5 -qO /dev/null "$PXE_BASE_URL/status/$mac/$1" 2>/dev/null
+    true
+}
+
+die() {
+    log "ERROR: $*"
+    status failed
+    log "Install aborted. Dropping to the live system login; nothing was erased by this script."
+    exit 1
+}
+
+# shellcheck disable=SC1091
+. /etc/alpine-autoinstall.conf || die "missing /etc/alpine-autoinstall.conf"
+[ -n "${PXE_BASE_URL:-}" ] || die "PXE_BASE_URL is not set"
+
+log "Waiting for network and PXE server $PXE_BASE_URL"
+if ! ip route show default 2>/dev/null | grep -q '^default'; then
+    setup-interfaces -ar || true
+fi
+
+i=1
+while [ "$i" -le 30 ]; do
+    if wget -T 5 -qO /dev/null "$PXE_BASE_URL/health.txt"; then
+        break
+    fi
+    sleep 2
+    i=$((i + 1))
+done
+[ "$i" -le 30 ] || die "cannot reach $PXE_BASE_URL/health.txt"
+
+iface=$(ip route show default 2>/dev/null | awk 'NR==1 {print $5}')
+if [ -z "$iface" ]; then
+    for path in /sys/class/net/*; do
+        name=${path##*/}
+        [ "$name" = lo ] && continue
+        if [ "$(cat "$path/operstate" 2>/dev/null)" = up ]; then
+            iface=$name
+            break
+        fi
+    done
+fi
+[ -n "$iface" ] || die "no network interface found"
+
+mac=$(tr 'A-F' 'a-f' < "/sys/class/net/$iface/address" 2>/dev/null)
+[ -n "$mac" ] || die "cannot read MAC address for $iface"
+log "Interface $iface, MAC $mac"
+status started
+
+answers=/tmp/alpine.answers
+answers_kind=
+if wget -T 10 -qO "$answers" "$PXE_BASE_URL/answers/$mac.answers"; then
+    answers_kind="MAC-specific"
+    log "Using MAC-specific answers: $mac.answers"
+elif wget -T 10 -qO "$answers" "$PXE_BASE_URL/answers/default.answers"; then
+    answers_kind="generic"
+    log "Using generic answers: default.answers"
+    grep -q '^ALLOW_GENERIC_INSTALL=1' "$answers" || \
+        die "generic install is disabled; set ALLOW_GENERIC_INSTALL=1 in default.answers or create answers/$mac.answers"
+else
+    die "no answer file found for $mac and no default.answers"
+fi
+
+if grep -q '^[^#]*REPLACE_WITH_' "$answers"; then
+    die "answer file still contains a REPLACE_WITH_* placeholder (password hash?)"
+fi
+
+target_disk=$(sed -n 's/^TARGET_DISK=//p' "$answers" | head -n 1 | tr -d '"')
+erase_disks=$(sed -n 's/^export ERASE_DISKS=//p' "$answers" | head -n 1 | tr -d '"')
+[ -n "$target_disk" ] || die "TARGET_DISK is not set in the answer file"
+[ "$erase_disks" = "$target_disk" ] || \
+    die "ERASE_DISKS ($erase_disks) does not match TARGET_DISK ($target_disk)"
+grep -q "^DISKOPTS=.*-m sys $target_disk" "$answers" || \
+    die "DISKOPTS does not contain '-m sys $target_disk'"
+[ -b "$target_disk" ] || die "$target_disk is not a block device"
+
+disk_name=${target_disk#/dev/}
+[ ! -e "/sys/class/block/$disk_name/partition" ] || \
+    die "$target_disk is a partition, not a whole disk"
+
+if grep -Eq "^${target_disk}(p[0-9]+|[0-9]+)?[[:space:]]" /proc/mounts; then
+    die "$target_disk or one of its partitions is mounted"
+fi
+
+sectors=$(cat "/sys/class/block/$disk_name/size" 2>/dev/null || echo 0)
+size_gb=$(awk -v s="$sectors" 'BEGIN {printf "%.1f", (s * 512) / 1000000000}')
+model=$(cat "/sys/class/block/$disk_name/device/model" 2>/dev/null || echo unknown)
+log "Target disk: $target_disk (${size_gb} GB, $model)"
+awk -v s="$sectors" 'BEGIN {exit !((s * 512) >= 1000000000)}' || \
+    die "target disk is smaller than 1 GB"
+
+if grep -q '^AUTO_INTERFACE=1' "$answers"; then
+    {
+        printf '%s\n' ''
+        printf '%s\n' '# Added by PXE autoinstall: use the interface that PXE booted from.'
+        printf '%s\n' 'INTERFACESOPTS="auto lo'
+        printf '%s\n' 'iface lo inet loopback'
+        printf '%s\n' ''
+        printf '%s\n' "auto $iface"
+        printf '%s\n' "iface $iface inet dhcp"
+        printf '%s\n' '"'
+    } >> "$answers"
+fi
+
+# Let the answer file's /tmp/post-install.sh run while setup-disk still has
+# the new root mounted. This is a no-op if the answer file creates no hook.
+setup_disk=$(command -v setup-disk || true)
+if [ -n "$setup_disk" ] && grep -q 'cleanup_chroot_mounts ' "$setup_disk" && \
+   ! grep -q '/tmp/post-install.sh' "$setup_disk"; then
+    sed -i '/cleanup_chroot_mounts /i [ ! -x /tmp/post-install.sh ] || SYSROOT="$mnt" /tmp/post-install.sh' "$setup_disk" || \
+        log "WARNING: could not patch setup-disk; post-install hook will not run"
+fi
+
+log "Installing Alpine to $target_disk in 10 seconds. Ctrl-C to abort."
+status installing
+sleep 10
+
+setup-alpine -e -f "$answers"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    die "setup-alpine failed with exit code $rc"
+fi
+
+sync
+log "Install complete. Rebooting in 10 seconds."
+status done
+# Give the PXE server watcher time to create the done marker, so the next
+# PXE boot goes to the local disk instead of reinstalling.
+sleep 10
+reboot

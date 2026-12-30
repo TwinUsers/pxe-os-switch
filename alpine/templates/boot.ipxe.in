@@ -1,0 +1,34 @@
+#!ipxe
+dhcp || goto failed
+
+# One-shot: if this MAC already installed, boot the local disk instead.
+# Delete done/<mac> on the PXE server to reinstall.
+imgfetch http://__PXE_IP__:__HTTP_PORT__/done/${mac} && goto local ||
+echo Not installed yet, continuing.
+
+menu Alpine Linux PXE
+item install Install Alpine __ALPINE_VERSION__ (__ALPINE_ARCH__) to disk (unattended, erases target disk)
+item live Boot Alpine __ALPINE_VERSION__ (__ALPINE_ARCH__) live only (no install)
+item local Boot from local disk
+choose --default __DEFAULT_ITEM__ --timeout 10000 selected || goto local
+goto ${selected}
+
+:install
+kernel http://__PXE_IP__:__HTTP_PORT__/alpine/boot/vmlinuz-__KERNEL_FLAVOR__ initrd=initramfs-__KERNEL_FLAVOR__ console=tty0 console=ttyS0,115200 ip=dhcp modules=loop,squashfs rootflags=size=448M quiet alpine_repo=https://dl-cdn.alpinelinux.org/alpine/__ALPINE_BRANCH__/main,https://dl-cdn.alpinelinux.org/alpine/__ALPINE_BRANCH__/community modloop=http://__PXE_IP__:__HTTP_PORT__/alpine/boot/modloop-__KERNEL_FLAVOR__ apkovl=http://__PXE_IP__:__HTTP_PORT__/autoinstall.apkovl.tar.gz
+initrd http://__PXE_IP__:__HTTP_PORT__/alpine/boot/initramfs-__KERNEL_FLAVOR__
+boot || goto failed
+goto local
+
+:live
+kernel http://__PXE_IP__:__HTTP_PORT__/alpine/boot/vmlinuz-__KERNEL_FLAVOR__ initrd=initramfs-__KERNEL_FLAVOR__ console=tty0 console=ttyS0,115200 ip=dhcp modules=loop,squashfs rootflags=size=448M quiet alpine_repo=https://dl-cdn.alpinelinux.org/alpine/__ALPINE_BRANCH__/main,https://dl-cdn.alpinelinux.org/alpine/__ALPINE_BRANCH__/community modloop=http://__PXE_IP__:__HTTP_PORT__/alpine/boot/modloop-__KERNEL_FLAVOR__
+initrd http://__PXE_IP__:__HTTP_PORT__/alpine/boot/initramfs-__KERNEL_FLAVOR__
+boot || goto failed
+goto local
+
+:local
+exit
+
+:failed
+echo PXE boot failed. Check DHCP, TFTP/HTTP server and cabling.
+sleep 10
+exit

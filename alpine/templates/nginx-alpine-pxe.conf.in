@@ -1,0 +1,29 @@
+server {
+    listen __PXE_IP__:__HTTP_PORT__;
+    server_name _;
+    root __HTTP_ROOT__;
+    autoindex off;
+
+    location / {
+        try_files $uri =404;
+    }
+
+    # iPXE does not care much about MIME type, but keep it readable in logs/tools.
+    location = /boot.ipxe {
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    # Installer progress pings: /status/<mac>/<stage>
+    # alpine-pxe-watcher tails this log and creates done/<mac> on "done".
+    location /status/ {
+        access_log /var/log/nginx/alpine-pxe-status.log;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # One-shot markers checked by boot.ipxe before offering the installer.
+    location /done/ {
+        try_files $uri =404;
+    }
+}

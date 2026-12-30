@@ -1,0 +1,114 @@
+# Alpine setup-alpine answer file.
+# This file is sourced as shell by setup-alpine. Keep it on the LAN only.
+#
+# Safety switches used by the PXE autoinstall script:
+# - The generic file is ignored unless ALLOW_GENERIC_INSTALL=1.
+# - A MAC-specific file, answers/aa:bb:cc:dd:ee:ff.answers, does not need it.
+# - The installer refuses to run while any placeholder remains.
+ALLOW_GENERIC_INSTALL=0
+AUTO_INTERFACE=0
+TARGET_DISK=/dev/sda
+
+KEYMAPOPTS="gb gb"
+HOSTNAMEOPTS="alpine"
+# mdev is far lighter than udev on a 512 MB machine.
+DEVDOPTS="mdev"
+
+# Installed system: DHCP IPv4 + IPv6 autoconfig. The installer itself
+# also gets DHCP from PXE. setup-server.sh rewrites this block, the user
+# and the password hash from switch.sh --user/--password on every run.
+INTERFACESOPTS="auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+
+iface eth0 inet6 auto
+"
+
+TIMEZONEOPTS="-z Europe/London"
+PROXYOPTS=none
+
+# Main + community from Alpine's CDN.
+APKREPOSOPTS="https://dl-cdn.alpinelinux.org/alpine/v3.18/main https://dl-cdn.alpinelinux.org/alpine/v3.18/community"
+
+# Admin user: set by switch.sh --user (placeholder until setup runs).
+# Password login (console + SSH), no SSH key. Hash set by switch.sh
+# --password/PXE_PASSWORD; the installer refuses the placeholder.
+USEROPTS="-a -u -g audio,input,video,netdev __ADMIN_USER__"
+export USER_PASSWORD_HASH='REPLACE_WITH_PASSWORD_HASH'
+
+SSHDOPTS="openssh"
+NTPOPTS="chrony"
+
+# Traditional disk install with GRUB (BIOS, i386-pc) instead of Syslinux.
+export BOOTLOADER=grub
+export DISKLABEL=dos
+# Room for GRUB + a couple of kernels, and 1 GB swap for the 512 MB RAM.
+export BOOT_SIZE=256
+export SWAP_SIZE=1024
+# Headless: serial console on COM1 as well as VGA.
+export KERNELOPTS="console=tty0 console=ttyS0,115200 quiet"
+
+# This ERASES TARGET_DISK completely.
+# Change both lines together for another disk, e.g. /dev/hda or /dev/vda.
+DISKOPTS="-k lts -m sys /dev/sda"
+export ERASE_DISKS="/dev/sda"
+
+LBUOPTS=none
+APKCACHEOPTS=none
+
+# Optional extra packages installed into the new system before first reboot.
+# Space-separated apk package names. Leave empty for a plain base install.
+export EXTRA_PACKAGES=""
+
+# setup-alpine has no post-install hook, so create one here. The PXE script
+# patches setup-disk to run this while the new root is still mounted.
+cat > /tmp/post-install.sh <<'POSTEOF'
+#!/bin/sh
+set -u
+root="${SYSROOT:-/mnt}"
+
+# doas for wheel, authenticated with the admin user's password.
+mkdir -p "$root/etc/doas.d"
+printf '%s\n' 'permit persist :wheel' > "$root/etc/doas.d/20-wheel.conf"
+chmod 0640 "$root/etc/doas.d/20-wheel.conf"
+
+# Set the admin user's password from the hash in the answer file.
+hash=$(sed -n 's/^export USER_PASSWORD_HASH=//p' /tmp/alpine.answers | head -n 1 | tr -d "'\042")
+if [ -n "$hash" ] && [ -f "$root/etc/shadow" ]; then
+    awk -F: -v OFS=: -v h="$hash" '$1=="__ADMIN_USER__"{$2=h} {print}' "$root/etc/shadow" > "$root/etc/shadow.new" && \
+        cat "$root/etc/shadow.new" > "$root/etc/shadow" && rm -f "$root/etc/shadow.new"
+fi
+
+# resolv.conf left to the DHCP client (DNS from DHCP)
+
+# Lock the empty root password created by setup-alpine -e.
+# Console/SSH root login is then disabled; use the admin user + doas.
+if [ -f "$root/etc/shadow" ]; then
+    sed -i 's|^root:[^:]*:|root:!:|' "$root/etc/shadow"
+fi
+
+# GRUB on serial too, and a login prompt on COM1.
+if [ -f "$root/etc/default/grub" ]; then
+    {
+        printf '%s\n' 'GRUB_TERMINAL="serial console"'
+        printf '%s\n' 'GRUB_SERIAL_COMMAND="serial --speed=115200"'
+        printf '%s\n' 'GRUB_TIMEOUT=3'
+    } >> "$root/etc/default/grub"
+fi
+if [ -f "$root/etc/inittab" ]; then
+    sed -i 's|^#ttyS0::|ttyS0::|' "$root/etc/inittab"
+    grep -q '^ttyS0::' "$root/etc/inittab" || \
+        printf '%s\n' 'ttyS0::respawn:/sbin/getty -L ttyS0 115200 vt100' >> "$root/etc/inittab"
+fi
+
+if [ -n "${EXTRA_PACKAGES:-}" ]; then
+    echo "Installing extra packages: $EXTRA_PACKAGES"
+    # Intentional word splitting: EXTRA_PACKAGES is a package list.
+    # shellcheck disable=SC2086
+    chroot "$root" apk add --no-cache $EXTRA_PACKAGES || \
+        echo "WARNING: extra package installation failed; base install is still usable" >&2
+fi
+POSTEOF
+chmod 0700 /tmp/post-install.sh

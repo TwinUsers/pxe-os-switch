@@ -1,0 +1,7 @@
+# Probe preseed: locale/keyboard/network only. No partitioning answers,
+# installer stays interactive and stops well before touching the disk.
+d-i debian-installer/locale string en_GB.UTF-8
+d-i keyboard-configuration/xkb-keymap select gb
+d-i netcfg/choose_interface select auto
+d-i netcfg/get_hostname string __HOSTNAME__
+d-i netcfg/get_domain string lan

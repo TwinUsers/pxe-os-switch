@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# NetBSD PXE install server on Debian/Ubuntu: dnsmasq (DHCP for the Dell
+# only + TFTP pxeboot/INSTALL kernel) and nginx (sets + install script).
+set -euo pipefail
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ADMIN_USER_ENV=${ADMIN_USER:-}
+# shellcheck disable=SC1091
+PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}
+. "$script_dir/config.env"
+# Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
+PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
+PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
+PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+# Install-time DHCP lease for the target: .201 in the server subnet.
+TARGET_IP=${TARGET_IP:-$(echo "$PXE_SUBNET" | sed 's/\.0$/.201/')}
+GATEWAY_IP=${GATEWAY_IP:-}
+DNS_IP=${DNS_IP:-$GATEWAY_IP}
+[ -n "$PXE_IP" ] && [ -n "$PXE_INTERFACE" ] || { echo "ERROR: PXE_IP/PXE_INTERFACE not set - run via switch.sh (auto-detects) or set both in env" >&2; exit 1; }
+[ -n "$ADMIN_USER_ENV" ] && ADMIN_USER=$ADMIN_USER_ENV
+# ADMIN_USER + PASSWORD_HASH_BCRYPT from switch.sh --user/--password.
+# No defaults: refuse to run without them.
+[ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
+[ -n "${PASSWORD_HASH_BCRYPT:-}" ] || { echo "ERROR: PASSWORD_HASH_BCRYPT required (use switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
+ADMIN_PASSWORD_HASH=$PASSWORD_HASH_BCRYPT
+
+# RELEASE env (e.g. 10.1) overrides NETBSD_VERSION from config.env.
+[ -n "${RELEASE:-}" ] && NETBSD_VERSION=$RELEASE
+die() { echo "ERROR: $*" >&2; exit 1; }
+log() { printf '\n==> %s\n' "$*"; }
+
+[ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ./setup-server.sh"
+command -v apt-get >/dev/null || die "Debian/Ubuntu only"
+TARGET_MAC=${TARGET_MAC:-}
+[ -n "$TARGET_MAC" ] || die "TARGET_MAC not set: pass --mac aa:bb:cc:dd:ee:ff to switch.sh (NetBSD dnsmasq serves DHCP only to that MAC)"
+ip link show dev "$PXE_INTERFACE" >/dev/null 2>&1 || die "interface $PXE_INTERFACE not found"
+ip -4 addr show dev "$PXE_INTERFACE" | grep -qw "$PXE_IP" || \
+    die "$PXE_IP is not assigned to $PXE_INTERFACE"
+
+log "Installing dnsmasq and nginx"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y dnsmasq nginx curl ca-certificates
+
+mkdir -p "$TFTP_ROOT" "$HTTP_ROOT/sets" "$HTTP_ROOT/done"
+base="https://cdn.netbsd.org/pub/NetBSD/NetBSD-${NETBSD_VERSION}/i386"
+log "Downloading NetBSD ${NETBSD_VERSION} i386 pxeboot, INSTALL kernel and sets"
+curl -fL --retry 3 -o "$TFTP_ROOT/pxeboot_ia32.bin" "$base/installation/misc/pxeboot_ia32.bin"
+curl -fL --retry 3 -o "$TFTP_ROOT/netbsd-INSTALL.gz" "$base/binary/kernel/netbsd-INSTALL.gz"
+curl -fL --retry 3 -o "$HTTP_ROOT/sets/SHA512" "$base/binary/sets/SHA512" || true
+for set in $NETBSD_SETS; do
+    curl -fL --retry 3 -o "$HTTP_ROOT/sets/$set.tgz" "$base/binary/sets/$set.tgz"
+    if [ -f "$HTTP_ROOT/sets/SHA512" ]; then
+        expected=$(awk -v f="$set.tgz" '$2 == "(" f ")" {print $4}' "$HTTP_ROOT/sets/SHA512")
+        if [ -n "$expected" ]; then
+            actual=$(sha512sum "$HTTP_ROOT/sets/$set.tgz" | awk '{print $1}')
+            [ "$actual" = "$expected" ] || die "SHA512 mismatch for $set.tgz"
+            echo "SHA512 ok: $set.tgz"
+        fi
+    fi
+done
+chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
+
+sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+# Block values contain literal \n for GNU sed; escape only & and |.
+render() {
+    sed \
+        -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
+        -e "s|__PXE_INTERFACE__|$(sed_escape "$PXE_INTERFACE")|g" \
+        -e "s|__PXE_SUBNET__|$(sed_escape "$PXE_SUBNET")|g" \
+        -e "s|__PXE_NETMASK__|$(sed_escape "$PXE_NETMASK")|g" \
+        -e "s|__HTTP_PORT__|$(sed_escape "$HTTP_PORT")|g" \
+        -e "s|__TARGET_MAC__|$(sed_escape "$TARGET_MAC")|g" \
+        -e "s|__TARGET_IP__|$(sed_escape "$TARGET_IP")|g" \
+        -e "s|__GATEWAY_IP__|$(sed_escape "$GATEWAY_IP")|g" \
+        -e "s|__DNS_IP__|$(sed_escape "$DNS_IP")|g" \
+        -e "s|__HOSTNAME__|$(sed_escape "$HOSTNAME")|g" \
+        -e "s|__ADMIN_USER__|$(sed_escape "$ADMIN_USER")|g" \
+        -e "s|__ADMIN_PASSWORD_HASH__|$(sed_escape "$ADMIN_PASSWORD_HASH")|g" \
+        -e "s|__TIMEZONE__|$(sed_escape "$TIMEZONE")|g" \
+        -e "s|__ALLOW_INSTALL__|$(sed_escape "$ALLOW_INSTALL")|g" \
+        -e "s|__NETBSD_VERSION__|$(sed_escape "$NETBSD_VERSION")|g" \
+        -e "s|__NETBSD_SETS__|$(sed_escape "$NETBSD_SETS")|g" \
+        -e "s|__TFTP_ROOT__|$(sed_escape "$TFTP_ROOT")|g" \
+        -e "s|__HTTP_ROOT__|$(sed_escape "$HTTP_ROOT")|g" \
+        "$1" > "$2"
+}
+
+log "Rendering configs and install script"
+render "$script_dir/templates/i.sh.in" "$HTTP_ROOT/i.sh"
+chmod 0644 "$HTTP_ROOT/i.sh"
+mkdir -p /etc/dnsmasq.d
+[ -e /etc/dnsmasq.d/netbsd-pxe.conf ] && cp -a /etc/dnsmasq.d/netbsd-pxe.conf "/etc/dnsmasq.d/netbsd-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+render "$script_dir/templates/dnsmasq-netbsd-pxe.conf.in" /etc/dnsmasq.d/netbsd-pxe.conf
+if [ -d /etc/nginx/sites-available ]; then
+    render "$script_dir/templates/nginx-netbsd-pxe.conf.in" /etc/nginx/sites-available/netbsd-pxe
+    mkdir -p /etc/nginx/sites-enabled
+    ln -sf /etc/nginx/sites-available/netbsd-pxe /etc/nginx/sites-enabled/netbsd-pxe
+else
+    mkdir -p /etc/nginx/conf.d
+    render "$script_dir/templates/nginx-netbsd-pxe.conf.in" /etc/nginx/conf.d/netbsd-pxe.conf
+fi
+
+log "Installing status watcher"
+install -m 0755 "$script_dir/netbsd-pxe-watcher.sh" /usr/local/bin/netbsd-pxe-watcher
+cat > /etc/systemd/system/netbsd-pxe-watcher.service <<UNIT
+[Unit]
+Description=NetBSD PXE installer status watcher
+After=nginx.service
+[Service]
+ExecStart=/usr/local/bin/netbsd-pxe-watcher $HTTP_ROOT
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+dnsmasq --test
+nginx -t
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    ufw allow 67/udp; ufw allow 69/udp; ufw allow "$HTTP_PORT/tcp"
+fi
+systemctl enable dnsmasq nginx netbsd-pxe-watcher >/dev/null
+systemctl restart dnsmasq nginx netbsd-pxe-watcher
+
+cat <<EOF
+
+NetBSD PXE server is up. ALLOW_INSTALL=$ALLOW_INSTALL user=$ADMIN_USER (installed system: DHCP IPv4 + IPv6 autoconfig)
+Watch progress: journalctl -u dnsmasq -u netbsd-pxe-watcher -f
+
+Blind install sequence on the Dell (keyboard only):
+  1. Power on, wait 10s, press F1, then F12 (network boot).
+  2. Wait for the INSTALL kernel + sysinst to load (~1-2 min).
+  3. Press Enter (language), Enter (keyboard unchanged).
+  4. Press e, Enter (Utility menu), then a, Enter (Run /bin/sh).
+  5. Type exactly:
+       dhcpcd ex0;ftp http://$PXE_IP:$HTTP_PORT/i.sh;sh i.sh
+     and press Enter.
+With ALLOW_INSTALL=0 that only pings the server (probe, disk untouched).
+Set ALLOW_INSTALL=1 in config.env, rerun this script, repeat to install.
+EOF

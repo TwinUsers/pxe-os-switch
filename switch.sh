@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Switch the PXE server between OS installers.
+# Usage: sudo ./switch.sh <os> --user NAME [--password PASS]
+#                          [--arch i386|amd64] [--release X] [--install]
+#   os: netbsd | alpine | debian | ubuntu
+#   default probe mode: installer boots, disk untouched
+#   --install: real install on next PXE boot, ERASES the target disk
+#   Installed systems use DHCP IPv4 + IPv6 autoconfig; no static IP.
+#   --user NAME: admin user to create (REQUIRED, no default).
+#   --password PASS: that user's password (REQUIRED, or PXE_PASSWORD env;
+#     no baked-in password/hash). Prefer PXE_PASSWORD env: a
+#     command-line password lands in shell history and the process list.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+
+os=${1:-}; shift || true
+arch=i386; arch_set=0; install=0; release=; mac=; server_ip=; iface=; gateway=
+admin_user=; password=${PXE_PASSWORD:-}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --arch) arch=${2:?--arch needs i386 or amd64}; arch_set=1; shift 2;;
+    --release) release=${2:?--release needs a version}; shift 2;;
+    --mac) mac=${2:?--mac needs aa:bb:cc:dd:ee:ff}; shift 2;;
+    --server-ip) server_ip=${2:?--server-ip needs an IPv4 address}; shift 2;;
+    --interface) iface=${2:?--interface needs a name}; shift 2;;
+    --gateway) gateway=${2:?--gateway needs an IPv4 address}; shift 2;;
+    --user) admin_user=${2:?--user needs a name}; shift 2;;
+    --password) password=${2:?--password needs a value}; shift 2;;
+    --install) install=1; shift;;
+    *) echo "unknown option: $1" >&2; exit 1;;
+  esac
+done
+case "$os" in netbsd|alpine|debian|ubuntu) ;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--install]" >&2; exit 1;;
+esac
+case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
+[ -n "$admin_user" ] || { echo "--user NAME is required (no default user)" >&2; exit 1; }
+case "$admin_user" in
+  root|*[!a-z0-9_-]*|[0-9-]*) echo "--user must be a plain lowercase username (not root)" >&2; exit 1;;
+esac
+[ ${#admin_user} -le 32 ] || { echo "--user too long (max 32)" >&2; exit 1; }
+[ -n "$password" ] || { echo "password required: --password PASS or PXE_PASSWORD env (no default password)" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
+
+[ "$os" = alpine ] && [ $arch_set = 0 ] && arch=amd64
+# Arch availability per OS. GX150 (Pentium III) can only run i386 builds.
+case "$os:$arch" in
+  netbsd:amd64)
+    echo "$os kit is i386-only (built for the GX150)" >&2; exit 1;;
+  ubuntu:i386)
+    echo "Ubuntu dropped i386 after 18.04; use --arch amd64" >&2; exit 1;;
+esac
+[ "$arch" = amd64 ] && echo "NOTE: amd64 will not boot on the GX150 (Pentium III); for other machines."
+# Default releases; --release overrides.
+case "$os:$arch" in
+  netbsd:*)  def=11.1;;   alpine:amd64) def=3.25.1;;  alpine:i386) def=3.18.12;;
+  debian:i386) def=12;;   debian:amd64) def=13;;
+  ubuntu:*)  def=24.04;;
+esac
+release=${release:-$def}
+if [ "$os" = alpine ] && [ "$arch" = i386 ]; then
+  case "$release" in 3.1[0-8].*|3.[0-9].*) ;;
+    *) echo "WARNING: Alpine $release needs SSE2; the GX150 Pentium III cannot run it (3.18.x is the last that can).";; esac
+fi
+
+# Password hashes from the required password; nothing baked into the kit.
+hash_sha512= hash_bcrypt=
+if [ -n "$password" ]; then
+  hash_sha512=$(printf %s "$password" | openssl passwd -6 -stdin) || {
+    echo "openssl passwd -6 failed; cannot hash password" >&2; exit 1; }
+  if [ "$os" = netbsd ]; then
+    # NetBSD wants bcrypt. python3 crypt (blowfish), else htpasswd.
+    hash_bcrypt=$(PXE_PW=$password python3 -c '
+import crypt, os, sys
+try:
+    h = crypt.crypt(os.environ["PXE_PW"], crypt.mksalt(crypt.METHOD_BLOWFISH))
+except Exception:
+    sys.exit(1)
+if not h or h == "*":
+    sys.exit(1)
+print(h)' 2>/dev/null) || hash_bcrypt=
+    if [ -z "$hash_bcrypt" ] && command -v htpasswd >/dev/null; then
+      hash_bcrypt=$(htpasswd -bnBC 8 "" "$password" 2>/dev/null | cut -d: -f2) || hash_bcrypt=
+    fi
+    [ -n "$hash_bcrypt" ] || {
+      echo "cannot make a NetBSD bcrypt hash: need python3 with crypt module or htpasswd (apache2-utils)" >&2
+      exit 1; }
+    # python3/htpasswd emit $2b$/$2y$; for ASCII passwords $2a$ is identical
+    # and is what NetBSD's config has always used here.
+    case "$password" in
+      *[!\ -~]*) ;;
+      *) hash_bcrypt=$(printf %s "$hash_bcrypt" | sed 's/^\$2[by]\$/$2a$/') ;;
+    esac
+  fi
+  password=
+fi
+
+if [ -n "$mac" ]; then
+  echo "$mac" | grep -qiE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || { echo "--mac must look like aa:bb:cc:dd:ee:ff" >&2; exit 1; }
+fi
+if [ "$os" = netbsd ] && [ -z "$mac" ]; then
+  echo "netbsd needs --mac aa:bb:cc:dd:ee:ff (its dnsmasq serves DHCP only to the target)" >&2; exit 1
+fi
+# Server address/interface: flags > env > auto-detect from default route.
+iface=${iface:-${PXE_INTERFACE:-$(ip -4 route show default | awk '{print $5; exit}')}}
+server_ip=${server_ip:-${PXE_IP:-$(ip -4 -o addr show dev "$iface" | awk '{split($4,a,"/"); print a[1]; exit}')}}
+gateway=${gateway:-${GATEWAY_IP:-$(ip -4 route show default | awk '{print $3; exit}')}}
+[ -n "$iface" ] && [ -n "$server_ip" ] || { echo "could not auto-detect server IP/interface; use --server-ip and --interface" >&2; exit 1; }
+echo "PXE server: $server_ip on $iface (gateway $gateway)"
+echo "==> Disabling other OS PXE configs"
+for other in netbsd alpine debian ubuntu; do
+  [ "$other" = "$os" ] && continue
+  rm -f "/etc/dnsmasq.d/${other}-pxe.conf" \
+        "/etc/nginx/sites-enabled/${other}-pxe" \
+        "/etc/nginx/conf.d/${other}-pxe.conf"
+  systemctl disable --now "${other}-pxe-watcher" >/dev/null 2>&1 || true
+done
+
+# Probe/install flag, in whatever form each kit takes it.
+case "$os" in
+  netbsd) sed -i "s/^ALLOW_INSTALL=.*/ALLOW_INSTALL=$install/" netbsd/config.env;;
+  alpine)
+    sed -i "s/^ALLOW_GENERIC_INSTALL=.*/ALLOW_GENERIC_INSTALL=$install/" \
+        alpine/answers/default.answers
+    rm -f /srv/alpine-pxe/www/answers/default.answers;;
+esac
+
+echo "==> Setting up $os/$arch release $release PXE server (install=$install, user=$admin_user)"
+ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
+  ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 \
+  PASSWORD_HASH_BCRYPT=$hash_bcrypt "./$os/setup-server.sh"
+
+echo
+echo "PXE server now serves: $os/$arch release $release, user=$admin_user (probe=$([ $install = 1 ] && echo no || echo yes))"
+case "$os" in
+  netbsd) echo "Dell: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd ex0; ftp http://$server_ip:8080/i.sh; sh i.sh";;
+  alpine) echo "Target: PXE -> iPXE menu auto-starts Alpine $release/$arch installer after 10s.";;
+  debian) echo "Target: PXE -> iPXE -> Debian installer ($([ $arch = i386 ] && echo '12 bookworm' || echo '13 trixie')).";;
+  ubuntu) echo "Target: PXE -> iPXE -> Ubuntu 24.04 installer (needs 2GB+ RAM, fetches ISO).";;
+esac
+echo "Watch: journalctl -u dnsmasq -f"

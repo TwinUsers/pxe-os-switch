@@ -1,0 +1,116 @@
+#!/bin/sh
+# NetBSD unattended install for the GX150. Runs in the INSTALL ramdisk shell.
+# ERASES wd0 completely when ALLOW_INSTALL=1.
+set -u
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+SERVER=http://__PXE_IP__:__HTTP_PORT__
+SETS="__NETBSD_SETS__"
+DISK=wd0
+MAC=$(ifconfig ex0 2>/dev/null | awk '/address:/ {print $2}')
+
+status() {
+    [ -n "$MAC" ] && ftp -o /dev/null "$SERVER/status/$MAC/$1" >/dev/null 2>&1
+    echo "== $1"
+}
+die() { echo "ERROR: $*"; status failed; exit 1; }
+
+status started
+[ "__ALLOW_INSTALL__" = 1 ] || die "probe only: ALLOW_INSTALL=0 on the server, disk untouched"
+case "__ADMIN_PASSWORD_HASH__" in *REPLACE_WITH*) die "password hash placeholder still set";; esac
+[ -e /dev/${DISK}d ] || die "$DISK not found"
+
+sectors=$(disklabel $DISK 2>/dev/null | awk '/total sectors:/ {print $3}')
+[ -n "$sectors" ] && [ "$sectors" -gt 8388608 ] || die "disk too small or unreadable: $sectors sectors"
+swap_sectors=2097152          # 1 GB
+start=63
+part_size=$((sectors - start))
+root_size=$((part_size - swap_sectors))
+swap_offset=$((start + root_size))
+echo "Disk $DISK: $sectors sectors, root $root_size, swap $swap_sectors"
+status partitioning
+sleep 5
+
+# MBR with one active NetBSD partition (type 169) covering the disk.
+fdisk -f -u -0 -s 169/$start/$part_size $DISK || die "fdisk partition failed"
+fdisk -f -a -0 $DISK || die "fdisk activate failed"
+fdisk -f -c /usr/mdec/mbr $DISK || die "fdisk mbr failed"
+
+cat > /tmp/label.proto <<EOF
+type: ESDI
+disk: $DISK
+label: NetBSD
+flags:
+bytes/sector: 512
+sectors/track: 63
+tracks/cylinder: 255
+sectors/cylinder: 16065
+cylinders: $((sectors / 16065 + 1))
+total sectors: $sectors
+rpm: 7200
+interleave: 1
+trackskew: 0
+cylinderskew: 0
+headswitch: 0
+track-to-track seek: 0
+drivedata: 0
+
+8 partitions:
+#        size    offset     fstype [fsize bsize cpg/sgs]
+  a: $root_size $start 4.2BSD 2048 16384 0
+  b: $swap_sectors $swap_offset swap
+  c: $part_size $start unused 0 0
+  d: $sectors 0 unused 0 0
+EOF
+disklabel -R -r $DISK /tmp/label.proto || die "disklabel failed"
+newfs -O 2 /dev/r${DISK}a || die "newfs failed"
+mount /dev/${DISK}a /mnt || die "mount failed"
+
+status extracting
+for set in $SETS; do
+    echo "Fetching $set.tgz"
+    ftp -o - "$SERVER/sets/$set.tgz" | tar xzpf - -C /mnt || die "set $set failed"
+done
+
+status configuring
+cd /mnt/dev && sh MAKEDEV all
+cat > /mnt/etc/fstab <<EOF
+/dev/${DISK}a / ffs rw,log 1 1
+/dev/${DISK}b none swap sw 0 0
+kernfs /kern kernfs rw
+procfs /proc procfs rw
+EOF
+cat > /mnt/etc/rc.conf <<EOF
+rc_configured=YES
+hostname="__HOSTNAME__"
+dhcpcd=YES   # DHCP IPv4 + IPv6 autoconfig (SLAAC/DHCPv6), DNS from DHCP
+sshd=YES
+ntpd=YES
+wscons=YES
+savecore=YES
+EOF
+# resolv.conf left to dhcpcd (DNS from DHCP)
+echo "__HOSTNAME__" > /mnt/etc/myname
+ln -sf /usr/share/zoneinfo/__TIMEZONE__ /mnt/etc/localtime
+
+chroot /mnt useradd -m -G wheel -s /bin/sh __ADMIN_USER__ || die "useradd failed"
+# NetBSD base has no doas/sudo (pkgsrc), so root gets the same password;
+# The admin user is in wheel, so `su -` works. Change root's later if you like.
+chroot /mnt usermod -p '__ADMIN_PASSWORD_HASH__' root || die "setting root password failed"
+chroot /mnt usermod -p '__ADMIN_PASSWORD_HASH__' __ADMIN_USER__ || die "setting admin password failed"
+
+# NetBSD native bootloader (MBR -> bootxx_ffsv2 -> /boot), serial+PC console.
+cp /mnt/usr/mdec/boot /mnt/boot
+cat > /mnt/boot.cfg <<EOF
+timeout=3
+banner=NetBSD __NETBSD_VERSION__ on GX150
+menu=Boot NetBSD:boot netbsd
+menu=Boot single user:boot netbsd -s
+EOF
+installboot -m i386 -o timeout=3 /dev/r${DISK}a /mnt/usr/mdec/bootxx_ffsv2 || die "installboot failed"
+
+sync
+umount /mnt
+status done
+echo "Install complete. Rebooting in 10 seconds; boot from hard disk next."
+sleep 10
+reboot

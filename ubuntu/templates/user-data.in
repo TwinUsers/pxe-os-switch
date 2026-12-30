@@ -1,0 +1,28 @@
+#cloud-config
+autoinstall:
+  version: 1
+  locale: en_GB.UTF-8
+  keyboard:
+    layout: gb
+  timezone: __TIMEZONE__
+  identity:
+    hostname: __HOSTNAME__
+    username: __ADMIN_USER__
+    password: "__ADMIN_PASSWORD_HASH__"
+  ssh:
+    install-server: true
+    allow-pw: true
+  network:
+    version: 2
+    ethernets:
+      pxe-nic:
+        match:
+          name: "e*"
+        dhcp4: true
+        dhcp6: true
+  storage:
+    layout:
+      name: direct
+  packages:
+    - openssh-server
+  shutdown: reboot

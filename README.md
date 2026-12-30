@@ -1,0 +1,60 @@
+# PXE OS switch
+
+One Debian PXE server , four installers. Switching
+disables the other OSes' dnsmasq/nginx/watcher config and runs the chosen
+setup. Default is probe mode (installer boots, disk untouched);
+`--install` makes the next PXE boot erase and install.
+
+```sh
+sudo ./switch.sh netbsd  --user alice [--arch i386]       [--release X] [--install]
+sudo ./switch.sh alpine  --user alice [--arch amd64|i386] [--release X] [--install]
+sudo ./switch.sh debian  --user alice [--arch i386|amd64] [--release X] [--install]
+sudo ./switch.sh ubuntu  --user alice [--arch amd64]      [--release X] [--install]
+```
+
+`--user NAME` and a password (`--password PASS` or the `PXE_PASSWORD`
+environment variable) are **required** — there is no default user and no
+baked-in password/hash anywhere in the kit.
+
+| OS | i386 | amd64 | Method |
+|---|---|---|---|
+| NetBSD | 11.1 | — | pxeboot + TFTP kernel, sysinst shell script |
+| Alpine | 3.18.12 (EOL) | 3.25.1 (latest) | iPXE + answer file, GRUB |
+| Debian | 12 bookworm | 13 trixie | iPXE + preseed |
+| Ubuntu | dropped after 18.04 | 24.04 LTS | iPXE + autoinstall |
+
+The GX150 (Pentium III, 512 MB) can only run the i386 builds; amd64 is for
+other machines. Debian 12 i386 has no SSE2 requirement, so it should run
+on the GX150. Alpine current needs SSE2, hence 3.18 (end-of-life, LAN
+only). Ubuntu's installer needs 2 GB+ RAM and fetches its ISO.
+
+Every install lands the same: the `--user` admin account with the
+password you gave, DHCP IPv4 + IPv6 autoconfig (SLAAC/DHCPv6), DNS from
+DHCP, sshd on, Europe/London. No static IP anywhere on the installed
+system — find the machine in your router's lease list to SSH in. (The
+NetBSD kit's dnsmasq still hands the Dell a fixed lease *during* PXE
+install; that's install-time addressing only.) For an amd64 target that
+matches its NIC.
+
+Prefer `PXE_PASSWORD` over `--password`: a command-line password ends up
+in your shell history and the process list. Example:
+
+```sh
+sudo PXE_PASSWORD='s3cret' ./switch.sh netbsd --user alice --install
+```
+
+`--release` picks the version (defaults in the table): NetBSD `11.1`/`10.1`,
+Alpine `3.25.1` amd64 / `3.18.12` i386 (newer i386 needs SSE2, GX150 can't), Debian `12`/`13` or
+`bookworm`/`trixie`, Ubuntu `24.04`/`22.04`.
+
+Server IP/interface auto-detect from the default route; override with
+`--server-ip A.B.C.D --interface eth0` (gateway likewise `--gateway`).
+
+NetBSD needs the target's MAC (its dnsmasq serves DHCP only to that
+machine): `--mac aa:bb:cc:dd:ee:ff`. The other OSes use proxyDHCP and
+install on whatever PXE-boots, no MAC needed.
+
+Probe first after every switch, then re-run with `--install`. 
+Per-OS details and caveats: each subfolder's README.md
+(netbsd also has INSTRUCTIONS.md). Only the NetBSD path is proven on the
+Dell; the rest are syntax/render-checked, not hardware-tested.

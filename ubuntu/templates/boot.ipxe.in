@@ -1,0 +1,7 @@
+#!ipxe
+# Ubuntu __UBUNTU_VERSION__ amd64 netboot.
+# __AUTOINSTALL__ is "autoinstall" for unattended erase-install, empty for
+# the interactive installer (probe).
+kernel http://__PXE_IP__:__HTTP_PORT__/linux initrd=initrd ip=dhcp __AUTOINSTALL__ url=__ISO_URL__ ds=nocloud-net;s=http://__PXE_IP__:__HTTP_PORT__/ cloud-config-url=/dev/null
+initrd http://__PXE_IP__:__HTTP_PORT__/initrd
+boot

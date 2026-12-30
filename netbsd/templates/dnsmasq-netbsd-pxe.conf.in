@@ -1,0 +1,30 @@
+# NetBSD PXE: dnsmasq DHCP+TFTP for the Dell only.
+# NetBSD pxeboot needs a second DHCP reply with the kernel bootfile,
+# which proxyDHCP cannot supply, so dnsmasq serves this one MAC directly.
+port=0
+interface=__PXE_INTERFACE__
+bind-interfaces
+log-dhcp
+dhcp-authoritative
+
+# Static-only range: only dhcp-host entries get leases.
+dhcp-range=__PXE_SUBNET__,static,__PXE_NETMASK__
+dhcp-ignore=tag:!known
+dhcp-host=__TARGET_MAC__,set:dell,__TARGET_IP__,__HOSTNAME__,infinite
+dhcp-option=tag:dell,option:router,__GATEWAY_IP__
+dhcp-option=tag:dell,option:dns-server,__DNS_IP__
+dhcp-option=tag:dell,option:domain-name,lan
+
+enable-tftp
+tftp-root=__TFTP_ROOT__
+
+# Stage 1: BIOS PXE ROM -> NetBSD pxeboot.
+dhcp-vendorclass=set:pxeclient,PXEClient
+dhcp-boot=tag:dell,tag:pxeclient,pxeboot_ia32.bin,,__PXE_IP__
+
+# Stage 2: pxeboot (vendor class NetBSD:i386:libsa) -> INSTALL kernel.
+dhcp-vendorclass=set:netbsdboot,NetBSD:i386:libsa
+dhcp-boot=tag:dell,tag:netbsdboot,tftp:netbsd-INSTALL.gz,,__PXE_IP__
+
+# Old PXE/libsa TFTP clients choke on negotiated large blocks; force 512.
+tftp-no-blocksize

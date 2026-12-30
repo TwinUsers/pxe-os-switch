@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# NixOS unattended install, fetched manually in the live environment:
+#   curl http://<server>:8080/install.sh | sudo bash
+# (The netboot image has no script= auto-run hook like archiso.)
+# ERASES the first disk on the target. Served over plain HTTP on the
+# LAN; contains the admin password hash - LAN only, like the other kits.
+set -euo pipefail
+
+SERVER="http://__PXE_IP__:__HTTP_PORT__"
+ADMIN_USER="__ADMIN_USER__"
+HOSTNAME="__HOSTNAME__"
+TIMEZONE="__TIMEZONE__"
+FIRMWARE_REQ="__FIRMWARE__"
+ALLOW_INSTALL="__ALLOW_INSTALL__"
+
+MAC=$(ip -o link show | grep -v ' lo:' | grep -oE 'link/ether [0-9a-f:]{17}' | head -n 1 | cut -d' ' -f2)
+status() {
+    [ -n "$MAC" ] && curl -fsS -o /dev/null "$SERVER/status/$MAC/$1" >/dev/null 2>&1 || true
+    echo "== nixos-pxe: $1"
+}
+die() { echo "ERROR: $*" >&2; status failed; exit 1; }
+trap 'status failed' ERR
+
+# Probe gate: in probe mode this script is served but refuses to run,
+# so fetching it by mistake cannot erase anything.
+if [ "$ALLOW_INSTALL" != 1 ]; then
+    echo "Probe mode (ALLOW_INSTALL=0): refusing to install. Disk untouched."
+    echo "Re-run switch.sh with --install on the server, reboot, then fetch again."
+    exit 0
+fi
+# Second gate: kernel cmdline flag set only in --install boot.ipxe.
+grep -qw 'pxe_install=1' /proc/cmdline || \
+    die "pxe_install=1 not on kernel cmdline; boot via the --install PXE config"
+
+status started
+[ "$(id -u)" -eq 0 ] || die "must run as root: curl $SERVER/install.sh | sudo bash"
+command -v nixos-install >/dev/null || die "nixos-install not found - not a NixOS live environment?"
+
+DISK_NAME=$(lsblk -dno NAME,TYPE | awk '$2 == "disk" {print $1; exit}')
+[ -n "$DISK_NAME" ] || die "no disk found"
+DISK="/dev/$DISK_NAME"
+case "$DISK_NAME" in nvme*|mmcblk*) P="${DISK}p" ;; *) P="$DISK" ;; esac
+echo "Installing NixOS to $DISK (ERASING it)"
+
+if [ -d /sys/firmware/efi ]; then BOOTED_UEFI=1; else BOOTED_UEFI=0; fi
+case "$FIRMWARE_REQ" in
+    uefi)
+        [ "$BOOTED_UEFI" = 1 ] || die "firmware=uefi forced but target booted in BIOS mode; enable UEFI PXE"
+        UEFI=1 ;;
+    bios) UEFI=0 ;;
+    *) UEFI=$BOOTED_UEFI ;;
+esac
+echo "Firmware: req=$FIRMWARE_REQ booted_uefi=$BOOTED_UEFI -> UEFI=$UEFI (GPT, GRUB)"
+
+# nixos-install downloads from cache.nixos.org; need DNS + internet.
+for i in $(seq 1 30); do
+    getent hosts cache.nixos.org >/dev/null 2>&1 && break
+    sleep 2
+done
+getent hosts cache.nixos.org >/dev/null 2>&1 || \
+    die "no DNS/internet on target; nixos-install cannot fetch packages"
+
+status partitioning
+# GPT in both modes: ESP for UEFI, bios_grub partition for BIOS, ext4 root.
+if [ "$UEFI" = 1 ]; then
+    sfdisk "$DISK" <<EOF
+label: gpt
+size=512MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="ESP"
+type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name="root"
+EOF
+else
+    sfdisk "$DISK" <<EOF
+label: gpt
+size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name="bios_grub"
+type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name="root"
+EOF
+fi
+sleep 2
+ROOT_PART="${P}2"
+mkfs.ext4 -F -L nixos "$ROOT_PART"
+mount "$ROOT_PART" /mnt
+if [ "$UEFI" = 1 ]; then
+    mkfs.fat -F 32 -n ESP "${P}1"
+    mkdir -p /mnt/boot
+    mount "${P}1" /mnt/boot
+fi
+
+status configuring
+nixos-generate-config --root /mnt
+# Replace the generated configuration.nix with ours (hardware file kept).
+# GRUB block depends on firmware; the rest is rendered on the server.
+if [ "$UEFI" = 1 ]; then
+    GRUB_CONFIG='    efiSupport = true;
+    efiInstallAsRemovable = true;
+    device = "nodev";'
+else
+    GRUB_CONFIG="    device = \"$DISK\";"
+fi
+curl -fsS "$SERVER/configuration.nix" -o /tmp/configuration.nix.tmpl
+printf '%s\n' "$GRUB_CONFIG" > /tmp/grub-config.txt
+grep -q '__GRUB_CONFIG__' /tmp/configuration.nix.tmpl || die "configuration.nix template broken"
+sed -e '/__GRUB_CONFIG__/r /tmp/grub-config.txt' -e '/__GRUB_CONFIG__/d' \
+    /tmp/configuration.nix.tmpl > /mnt/etc/nixos/configuration.nix
+
+status installing
+nixos-install --root /mnt --no-root-passwd
+
+status done
+umount -R /mnt || true
+echo "NixOS installed on $DISK. Rebooting in 10s; PXE will boot local disk (done marker)."
+sleep 10
+reboot

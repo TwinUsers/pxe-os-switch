@@ -1,0 +1,6 @@
+#!ipxe
+dhcp
+echo Rocky Linux __RELEASE__ amd64 installer (ALLOW_INSTALL=__ALLOW_INSTALL__)
+kernel http://__PXE_IP__:__HTTP_PORT__/vmlinuz __KERNEL_ARGS__
+initrd http://__PXE_IP__:__HTTP_PORT__/initrd.img
+boot

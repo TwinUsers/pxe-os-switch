@@ -1,0 +1,16 @@
+System hostname = __HOSTNAME__
+IPv4 address = dhcp
+IPv6 address = autoconf
+Password for root = __ADMIN_PASSWORD_HASH__
+Start sshd(8) by default = yes
+Allow root ssh login = no
+Setup a user = __ADMIN_USER__
+Password for user = __ADMIN_PASSWORD_HASH__
+What timezone are you in = __TIMEZONE__
+Use (W)hole disk MBR, whole disk (G)PT, (O)penBSD area or (E)dit = W
+Location of sets = http
+HTTP Server = __PXE_IP__
+Server directory = pub/OpenBSD/__OPENBSD_VERSION__/__OPENBSD_ARCH__
+Set name(s) = bsd bsd.mp __SET_FILES__
+Unverified sets = yes
+Continue without verification = yes

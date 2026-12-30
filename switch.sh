@@ -3,7 +3,7 @@
 # Usage: sudo ./switch.sh <os> --user NAME [--password PASS]
 #                          [--arch i386|amd64] [--release X] [--install]
 #                          [--firmware auto|bios|uefi]
-#   os: netbsd | alpine | debian | ubuntu
+#   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk
 #   Installed systems use DHCP IPv4 + IPv6 autoconfig; no static IP.
@@ -33,8 +33,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
-case "$os" in netbsd|alpine|debian|ubuntu|arch) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--install]" >&2; exit 1;;
+case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos) ;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--install]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -45,11 +45,19 @@ esac
 [ ${#admin_user} -le 32 ] || { echo "--user too long (max 32)" >&2; exit 1; }
 [ -n "$password" ] || { echo "password required: --password PASS or PXE_PASSWORD env (no default password)" >&2; exit 1; }
 
-{ [ "$os" = alpine ] || [ "$os" = arch ]; } && [ $arch_set = 0 ] && arch=amd64
+{ [ "$os" = alpine ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ]; } && [ $arch_set = 0 ] && arch=amd64
 # Arch availability per OS.
 case "$os:$arch" in
+  proxmox:i386)
+    echo "Proxmox VE is amd64 only; use --arch amd64" >&2; exit 1;;
+  fedora:i386)
+    echo "Fedora dropped i686 after Fedora 30; use --arch amd64" >&2; exit 1;;
+  rocky:i386|alma:i386|centos:i386)
+    echo "Rocky/Alma/CentOS Stream dropped i686; use --arch amd64" >&2; exit 1;;
   arch:i386)
     echo "Arch dropped i686 in 2017 (Arch32 is separate); use --arch amd64" >&2; exit 1;;
+  nixos:i386)
+    echo "NixOS dropped i686; use --arch amd64" >&2; exit 1;;
   ubuntu:i386)
     echo "Ubuntu dropped i386 after 18.04; use --arch amd64" >&2; exit 1;;
 esac
@@ -58,8 +66,8 @@ esac
 # Refuse unsupported combos here, before anything on the server is touched.
 fw_refuse() { echo "$os/$arch: $1" >&2; exit 1; }
 case "$os" in
-  netbsd)
-    [ "$firmware" = uefi ] && fw_refuse "BIOS only (pxeboot_ia32 + MBR install, both arches; NetBSD UEFI PXE via bootx64.efi is unverified here); boot the target in BIOS/CSM mode"
+  netbsd|openbsd)
+    [ "$firmware" = uefi ] && fw_refuse "BIOS only (pxeboot + MBR install, both arches; UEFI PXE autoinstall is unverified here); boot the target in BIOS/CSM mode"
     ;;
   alpine|debian)
     if [ "$arch" = i386 ] && [ "$firmware" = uefi ]; then
@@ -71,7 +79,7 @@ case "$os" in
       fw_refuse "subiquity autoinstall cannot force firmware mode; boot the target in the mode you want (UEFI->GPT, BIOS->MBR) and leave --firmware auto"
     fi
     ;;
-  arch)
+  arch|fedora|proxmox|nixos)
     : # amd64 bios/uefi both supported (GRUB either way)
     ;;
 esac
@@ -81,7 +89,7 @@ esac
 case "$os:$arch" in
   netbsd:*)  def=11.1;;   alpine:amd64) def=3.25.1;;  alpine:i386) def=3.18.12;;
   debian:i386) def=12;;   debian:amd64) def=13;;
-  ubuntu:*)  def=24.04;;  arch:*) def=latest;;
+  ubuntu:*)  def=24.04;;  arch:*) def=latest;;  fedora:*) def=45;;  rocky:*) def=10;;  alma:*) def=10;;  proxmox:*) def=9.3;;  openbsd:*) def=8.0;;  nixos:*) def=26.11;;  centos:*) def=10;;
 esac
 release=${release:-$def}
 if [ "$os" = alpine ] && [ "$arch" = i386 ]; then
@@ -94,8 +102,8 @@ hash_sha512= hash_bcrypt=
 if [ -n "$password" ]; then
   hash_sha512=$(printf %s "$password" | openssl passwd -6 -stdin) || {
     echo "openssl passwd -6 failed; cannot hash password" >&2; exit 1; }
-  if [ "$os" = netbsd ]; then
-    # NetBSD wants bcrypt. python3 crypt (blowfish), else htpasswd.
+  if [ "$os" = netbsd ] || [ "$os" = openbsd ]; then
+    # NetBSD/OpenBSD want bcrypt. python3 crypt (blowfish), else htpasswd.
     hash_bcrypt=$(PXE_PW=$password python3 -c '
 import crypt, os, sys
 try:
@@ -109,7 +117,7 @@ print(h)' 2>/dev/null) || hash_bcrypt=
       hash_bcrypt=$(htpasswd -bnBC 8 "" "$password" 2>/dev/null | cut -d: -f2) || hash_bcrypt=
     fi
     [ -n "$hash_bcrypt" ] || {
-      echo "cannot make a NetBSD bcrypt hash: need python3 with crypt module or htpasswd (apache2-utils)" >&2
+      echo "cannot make a bcrypt hash: need python3 with crypt module or htpasswd (apache2-utils)" >&2
       exit 1; }
     # python3/htpasswd emit $2b$/$2y$; for ASCII passwords $2a$ is identical
     # and is what NetBSD's config has always used here.
@@ -124,8 +132,8 @@ fi
 if [ -n "$mac" ]; then
   echo "$mac" | grep -qiE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || { echo "--mac must look like aa:bb:cc:dd:ee:ff" >&2; exit 1; }
 fi
-if [ "$os" = netbsd ] && [ -z "$mac" ]; then
-  echo "netbsd needs --mac aa:bb:cc:dd:ee:ff (its dnsmasq serves DHCP only to the target)" >&2; exit 1
+if { [ "$os" = netbsd ] || [ "$os" = openbsd ]; } && [ -z "$mac" ]; then
+  echo "$os needs --mac aa:bb:cc:dd:ee:ff (its dnsmasq serves DHCP only to the target)" >&2; exit 1
 fi
 # Server address/interface: flags > env > auto-detect from default route.
 iface=${iface:-${PXE_INTERFACE:-$(ip -4 route show default | awk '{print $5; exit}')}}
@@ -134,7 +142,7 @@ gateway=${gateway:-${GATEWAY_IP:-$(ip -4 route show default | awk '{print $3; ex
 [ -n "$iface" ] && [ -n "$server_ip" ] || { echo "could not auto-detect server IP/interface; use --server-ip and --interface" >&2; exit 1; }
 echo "PXE server: $server_ip on $iface (gateway $gateway)"
 echo "==> Disabling other OS PXE configs"
-for other in netbsd alpine debian ubuntu arch; do
+for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos; do
   [ "$other" = "$os" ] && continue
   rm -f "/etc/dnsmasq.d/${other}-pxe.conf" \
         "/etc/nginx/sites-enabled/${other}-pxe" \
@@ -164,5 +172,12 @@ case "$os" in
   debian) echo "Target: PXE -> iPXE -> Debian installer ($([ $arch = i386 ] && echo '12 bookworm' || echo '13 trixie')).";;
   ubuntu) echo "Target: PXE -> iPXE -> Ubuntu 24.04 installer (needs 2GB+ RAM, fetches ISO).";;
   arch) echo "Target: PXE -> iPXE -> Arch live env ($release); install script auto-runs only with --install.";;
+  fedora) echo "Target: PXE -> iPXE -> Fedora $release Anaconda (needs 2GB+ RAM, packages from Fedora mirror).";;
+  rocky) echo "Target: PXE -> iPXE -> Rocky $release Anaconda (2GB+ RAM, packages from Rocky mirrors).";;
+  alma) echo "Target: PXE -> iPXE -> AlmaLinux $release Anaconda (2GB+ RAM, packages from Alma mirrors).";;
+  centos) echo "Target: PXE -> iPXE -> CentOS Stream $release Anaconda (2GB+ RAM, packages from CentOS Stream mirror).";;
+  proxmox) echo "Target: PXE -> iPXE -> Proxmox VE $release installer (needs 4GB+ RAM; root password = the one you gave).";;
+  openbsd) echo "Target: PXE (BIOS) -> pxeboot -> bsd.rd; autoinstall only with --install. Switch back to probe after install.";;
+  nixos) echo "Target: PXE -> iPXE -> NixOS $release live env; then: curl http://$server_ip:8080/install.sh | sudo bash (installs only with --install).";;
 esac
 echo "Watch: journalctl -u dnsmasq -f"

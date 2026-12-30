@@ -1,0 +1,37 @@
+# Rocky Linux PXE install
+
+Anaconda installer over PXE. dnsmasq proxyDHCP + TFTP
+(router stays DHCP server), iPXE chainloads the pxeboot kernel/initrd
+over HTTP on port 8080, packages install from the Rocky Linux BaseOS+AppStream mirrors.
+
+```sh
+sudo ../switch.sh rocky --user alice              # Rocky Linux 10 (latest point), probe
+sudo ../switch.sh rocky --user alice --release 9  # 9.x instead (or pin 10.3)
+sudo ../switch.sh rocky --user alice --install    # unattended, erases disk
+```
+
+- amd64 only: RHEL clones dropped i686, `--arch i386` refuses.
+- `--release` takes a major (10, 9, 8 = latest point release via the
+  mirror symlink) or a pinned point release (10.3, 9.9).
+- `ALLOW_INSTALL=0` (default): interactive Anaconda, no kickstart,
+  disk untouched.
+- `ALLOW_INSTALL=1`: kickstart (`ks.cfg`) unattended install,
+  `clearpart --all` + autopart, minimal environment + openssh-server
+  + sudo, then reboot.
+
+Installed system: hostname `rocky`, the --user admin account in wheel
+(sudo; root locked), Europe/London, gb keymap, DHCP IPv4 + IPv6
+autoconfig, sshd on, SELinux enforcing, firewall with ssh allowed.
+SSH to the DHCP address from your router's leases.
+
+Firmware: `--firmware bios|uefi` restricts PXE chainload to that mode;
+kickstart autopart follows the mode the target booted in (UEFI -> GPT +
+ESP, BIOS -> MBR). Boot the target accordingly.
+
+Note: Rocky/RHEL 10 requires x86-64-v3 CPU; use --release 9 for older
+64-bit hardware.
+
+Caveats: Anaconda wants ~2 GB+ RAM; the target needs internet access to
+reach the Rocky Linux mirrors for packages; kickstart is served over plain
+HTTP on the LAN and contains the admin password hash. Render/syntax
+checked, not hardware-tested.

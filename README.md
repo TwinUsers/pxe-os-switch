@@ -1,6 +1,6 @@
 # PXE OS switch
 
-One Debian PXE server , five installers. Switching
+One Debian PXE server , twelve installers. Switching
 disables the other OSes' dnsmasq/nginx/watcher config and runs the chosen
 setup. Default is probe mode (installer boots, disk untouched);
 `--install` makes the next PXE boot erase and install.
@@ -11,6 +11,13 @@ sudo ./switch.sh alpine  --user alice [--arch amd64|i386] [--release X] [--insta
 sudo ./switch.sh debian  --user alice [--arch i386|amd64] [--release X] [--install]
 sudo ./switch.sh ubuntu  --user alice [--arch amd64]      [--release X] [--install]
 sudo ./switch.sh arch    [--arch amd64]         [--release X] [--install]
+sudo ./switch.sh fedora  --user alice [--arch amd64]      [--release X] [--install]
+sudo ./switch.sh proxmox --user alice [--arch amd64]      [--release X] [--install]
+sudo ./switch.sh rocky   [--arch amd64]         [--release X] [--install]
+sudo ./switch.sh alma    [--arch amd64]         [--release X] [--install]
+sudo ./switch.sh centos  [--arch amd64]         [--release X] [--install]
+sudo ./switch.sh openbsd --user alice [--arch amd64|i386] [--release X] --mac aa:bb:cc:dd:ee:ff [--install]
+sudo ./switch.sh nixos   --user alice [--arch amd64]      [--release X] [--install]
 ```
 
 `--user NAME` and a password (`--password PASS` or the `PXE_PASSWORD`
@@ -24,6 +31,13 @@ baked-in password/hash anywhere in the kit.
 | Debian | 12 bookworm | 13 trixie | iPXE + preseed |
 | Ubuntu | dropped after 18.04 | 24.04 LTS | iPXE + autoinstall |
 | Arch | dropped 2017 | latest (rolling) | iPXE + archiso script |
+| Fedora | dropped after 30 | 45 | iPXE + kickstart |
+| Proxmox VE | — | 9.3 | iPXE + answer.toml (auto-install) |
+| Rocky | dropped | 10 (9/8 avail.) | iPXE + kickstart |
+| AlmaLinux | dropped | 10 (9/8 avail.) | iPXE + kickstart |
+| CentOS Stream | dropped | 10 (9 avail.) | iPXE + kickstart |
+| OpenBSD | 8.0 | 8.0 | pxeboot + autoinstall (needs --mac, BIOS) |
+| NixOS | dropped | 26.11 | iPXE + netboot script |
 
 i386 builds suit old 32-bit hardware; amd64 needs a 64-bit CPU.
 Debian 12 i386 has no SSE2 requirement. Alpine current needs SSE2, hence 3.18 (end-of-life, LAN
@@ -46,7 +60,7 @@ sudo PXE_PASSWORD='s3cret' ./switch.sh netbsd --user alice --install
 
 `--release` picks the version (defaults in the table): NetBSD `11.1`/`10.1`,
 Alpine `3.25.1` amd64 / `3.18.12` i386 (newer i386 needs SSE2, target can't), Debian `12`/`13` or
-`bookworm`/`trixie`, Ubuntu `24.04`/`22.04`.
+`bookworm`/`trixie`, Ubuntu `24.04`/`22.04`, Fedora `45`/`44`, Arch `latest`, Proxmox `9.3`/`9.2`, OpenBSD `8.0`, NixOS `26.11`/`26.05`/`unstable`.
 
 `--firmware auto|bios|uefi` (default `auto`) forces the boot mode;
 GRUB is the bootloader either way and the partition scheme follows
@@ -57,12 +71,21 @@ boot the target accordingly. Support:
 | OS | bios | uefi | auto |
 |---|---|---|---|
 | NetBSD i386/amd64 | yes (only mode) | refused | BIOS |
+| OpenBSD i386/amd64 | yes (only mode) | refused | BIOS |
 | Alpine i386 | yes (only mode) | refused | BIOS, grub/dos |
 | Alpine amd64 | grub + dos | grub-efi + gpt | grub + dos (as before) |
 | Debian i386 | grub-pc + msdos | refused | BIOS |
 | Debian amd64 | grub-pc + msdos | grub-efi + gpt + ESP | installer detects |
 | Ubuntu amd64 | refused* | refused* | subiquity detects |
 | Arch amd64 | grub i386-pc, GPT+bios_grub | grub x86_64-efi, GPT+ESP | detects, GPT |
+| NixOS amd64 | GRUB, GPT+bios_grub | GRUB, GPT+ESP | detects, GPT |
+| Fedora amd64 | GRUB, MBR | GRUB, GPT+ESP | autopart follows boot mode |
+| Proxmox VE amd64 | GRUB, MBR | GRUB, GPT+ESP | installer detects |
+| Rocky amd64 | GRUB, MBR | GRUB, GPT+ESP | autopart follows boot mode |
+| AlmaLinux amd64 | GRUB, MBR | GRUB, GPT+ESP | autopart follows boot mode |
+| CentOS Stream amd64 | GRUB, MBR | GRUB, GPT+ESP | autopart follows boot mode |
+| OpenBSD | 8.0 | 8.0 | pxeboot + autoinstall (needs --mac, BIOS) |
+| NixOS | dropped | 26.11 | iPXE + netboot script |
 
 *Ubuntu: subiquity autoinstall cannot force firmware mode — boot the
 target in the mode you want and leave `--firmware auto`.
@@ -70,16 +93,21 @@ target in the mode you want and leave `--firmware auto`.
 Server IP/interface auto-detect from the default route; override with
 `--server-ip A.B.C.D --interface eth0` (gateway likewise `--gateway`).
 
-NetBSD needs the target's MAC (its dnsmasq serves DHCP only to that
-machine): `--mac aa:bb:cc:dd:ee:ff`. The other OSes use proxyDHCP and
+NetBSD and OpenBSD need the target's MAC (their dnsmasq serves DHCP
+only to that machine): `--mac aa:bb:cc:dd:ee:ff`. The other OSes use proxyDHCP and
 install on whatever PXE-boots, no MAC needed.
 
 Probe first after every switch, then re-run with `--install`. 
+Proxmox is the exception to the paragraph above: root is the admin
+(the password you gave is the root password; `--user` is created too,
+with sudo), and the installer writes the DHCP lease out as static
+management config instead of running DHCP. See proxmox/README.md.
+
 Per-OS details and caveats: each subfolder's README.md
 (netbsd also has INSTRUCTIONS.md). Only the NetBSD i386 path is proven on
 hardware; NetBSD amd64 uses the same BIOS pxeboot (shipped in the amd64
 release tree) with amd64 kernel/sets, render-checked only; the rest are syntax/render-checked, not hardware-tested.
 
 LAN only: PXE relies on DHCP broadcasts, so server and target must be
-on the same subnet. Do not expose port 8080 beyond the LAN - the
+on the same subnet. Do not expose port 8080 (80 for OpenBSD) beyond the LAN - the
 preseed/answers contain the password hash over plain HTTP.

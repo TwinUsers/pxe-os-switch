@@ -1,0 +1,28 @@
+# Fedora __RELEASE__ kickstart - unattended install, ERASES the first disk.
+# Served over plain HTTP on the LAN; contains the admin password hash.
+text
+lang en_GB.UTF-8
+keyboard --xlayouts='gb'
+timezone __TIMEZONE__ --utc
+network --device=link --bootproto=dhcp --ipv6=auto --activate --hostname=__HOSTNAME__
+url --url="__REPO_URL__"
+# Root locked; admin user in wheel with sudo (same model as Debian kit).
+rootpw --lock
+user --name=__ADMIN_USER__ --groups=wheel --password=__ADMIN_PASSWORD_HASH__ --iscrypted
+firewall --enabled --service=ssh
+selinux --enforcing
+services --enabled="sshd"
+zerombr
+clearpart --all --initlabel
+# autopart follows the firmware the target booted in: UEFI -> GPT + ESP,
+# BIOS -> MBR. Boot the target in the mode you want (--firmware forces
+# the PXE chainload mode to match).
+autopart --type=plain
+bootloader --append="console=tty0"
+reboot
+
+%packages
+@^minimal-environment
+openssh-server
+sudo
+%end

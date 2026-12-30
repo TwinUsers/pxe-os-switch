@@ -1,0 +1,13 @@
+#!ipxe
+dhcp
+# Install-once: if the watcher marked this MAC done, boot local disk.
+imgfetch http://__PXE_IP__:__HTTP_PORT__/done/${mac} && goto local ||
+echo NixOS __RELEASE__ live environment (ALLOW_INSTALL=__ALLOW_INSTALL__)
+echo After login (autologin as nixos), install with:
+echo   curl http://__PXE_IP__:__HTTP_PORT__/install.sh | sudo bash
+kernel http://__PXE_IP__:__HTTP_PORT__/bzImage __KERNEL_ARGS__
+initrd http://__PXE_IP__:__HTTP_PORT__/initrd
+boot
+:local
+echo Already installed; booting local disk. Delete done/${mac} on the server to reinstall.
+sanboot --no-describe --drive 0x80 || exit

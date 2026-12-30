@@ -1,0 +1,19 @@
+server {
+    listen __PXE_IP__:__HTTP_PORT__;
+    server_name _;
+    root __HTTP_ROOT__;
+    autoindex off;
+    access_log /var/log/nginx/proxmox-pxe-access.log;
+
+    # The automated installer POSTs system-info JSON to the answer URL
+    # and expects the TOML back. nginx static files reject POST with
+    # 405; map it to a normal GET of answer.toml.
+    location = /answer.toml {
+        error_page 405 =200 /answer.toml;
+        try_files /answer.toml =404;
+    }
+
+    location / {
+        try_files $uri =404;
+    }
+}

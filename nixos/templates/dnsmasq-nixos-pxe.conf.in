@@ -1,0 +1,26 @@
+# NixOS PXE: proxyDHCP + TFTP. Router stays the DHCP server;
+# dnsmasq only adds PXE boot info.
+port=0
+interface=__PXE_INTERFACE__
+bind-interfaces
+log-dhcp
+
+dhcp-range=__PXE_SUBNET__,proxy,__PXE_NETMASK__
+
+enable-tftp
+tftp-root=__TFTP_ROOT__
+tftp-no-blocksize
+
+dhcp-match=set:bios,option:client-arch,0
+dhcp-match=set:efi64,option:client-arch,7
+dhcp-match=set:efi64,option:client-arch,9
+
+# Once iPXE is running, hand it the HTTP boot script.
+dhcp-userclass=set:ipxe,iPXE
+dhcp-boot=tag:ipxe,http://__PXE_IP__:__HTTP_PORT__/boot.ipxe
+
+# First stage: firmware PXE -> iPXE over TFTP.
+dhcp-boot=tag:!ipxe,tag:bios,undionly.kpxe,,__PXE_IP__
+dhcp-boot=tag:!ipxe,tag:efi64,ipxe.efi,,__PXE_IP__
+pxe-service=tag:!ipxe,tag:bios,x86PC,"NixOS PXE",undionly.kpxe,__PXE_IP__
+pxe-service=tag:!ipxe,tag:efi64,X86-64_EFI,"NixOS PXE",ipxe.efi,__PXE_IP__

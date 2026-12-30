@@ -1,0 +1,13 @@
+#!/bin/sh
+# Proxmox first-boot hook: create the admin user (root already has the
+# same password via answer.toml). Runs once, as root, fully booted.
+set -u
+user="__ADMIN_USER__"
+hash='__ADMIN_PASSWORD_HASH__'
+id "$user" >/dev/null 2>&1 || useradd -m -s /bin/bash "$user"
+usermod -p "$hash" "$user"
+if ! command -v sudo >/dev/null 2>&1; then
+    apt-get update -qq && apt-get install -y -qq sudo || true
+fi
+getent group sudo >/dev/null && usermod -aG sudo "$user"
+exit 0

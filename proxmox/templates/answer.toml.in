@@ -1,0 +1,31 @@
+# Proxmox VE automated installation answer file.
+# Served over plain HTTP on the LAN; contains the root password hash.
+# NOTE: Proxmox's admin is root. root-password-hashed is the password
+# given to switch.sh; the [first-boot] script additionally creates the
+# --user account with the same password and sudo.
+[global]
+keyboard = "en-gb"
+country = "gb"
+fqdn = "__FQDN__"
+mailto = "root@__FQDN__"
+timezone = "__TIMEZONE__"
+root-password-hashed = "__ADMIN_PASSWORD_HASH__"
+
+# from-dhcp: installer takes the DHCP lease it got during install and
+# writes it out as the host's static management config (vmbr0). That is
+# how Proxmox works - it does not run a DHCP client afterwards. Reserve
+# the address on the router if you want it stable. IPv6 SLAAC/DHCPv6
+# addresses seen during install are picked up too.
+[network]
+source = "from-dhcp"
+
+[disk-setup]
+filesystem = "ext4"
+# Candidate disks, first usable one wins. ERASES that disk completely.
+# Multi-disk target: check this list against the machine first (probe).
+disk-list = ["sda", "nvme0n1", "vda", "sdb", "nvme1n1"]
+
+[first-boot]
+source = "from-url"
+url = "http://__PXE_IP__:__HTTP_PORT__/first-boot.sh"
+ordering = "fully-up"

@@ -1,0 +1,7 @@
+#!ipxe
+dhcp
+echo Proxmox VE __RELEASE__ installer (ALLOW_INSTALL=__ALLOW_INSTALL__)
+kernel http://__PXE_IP__:__HTTP_PORT__/vmlinuz ramdisk_size=16777216 rw quiet initrd=initrd.img splash=silent __AUTO_ARG__
+initrd http://__PXE_IP__:__HTTP_PORT__/initrd.img
+initrd http://__PXE_IP__:__HTTP_PORT__/proxmox.iso proxmox.iso
+boot

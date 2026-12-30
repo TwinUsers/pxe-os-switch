@@ -1,0 +1,6 @@
+#!/bin/sh
+# Runs once at end of install (site set). Admin user is in wheel
+# (installer default); give wheel doas, set UK keyboard.
+echo 'permit persist :wheel' > /etc/doas.conf
+chmod 0600 /etc/doas.conf
+echo 'keyboard.encoding=uk' >> /etc/wsconsctl.conf

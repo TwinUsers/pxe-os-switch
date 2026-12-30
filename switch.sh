@@ -77,7 +77,7 @@ if [ "$ssh_password_auth" = no ] && [ -z "$ssh_pubkey" ]; then
   echo "--ssh-password-auth no requires --ssh-key (refusing to lock you out)" >&2; exit 1
 fi
 
-{ [ "$os" = alpine ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ]; } && [ $arch_set = 0 ] && arch=amd64
+{ [ "$os" = alpine ] || [ "$os" = ubuntu ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ]; } && [ $arch_set = 0 ] && arch=amd64
 # Arch availability per OS.
 case "$os:$arch" in
   proxmox:i386)

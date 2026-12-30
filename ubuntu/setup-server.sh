@@ -33,6 +33,13 @@ if [ -n "${RELEASE:-}" ] && [ "$RELEASE" != "$UBUNTU_VERSION" ]; then
 fi
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
+# Firmware: subiquity autoinstall cannot force it; the
+# target's boot mode decides (UEFI->GPT, BIOS->MBR). Refuse non-auto.
+case "${FIRMWARE:-auto}" in
+    auto) ;;
+    bios|uefi) die "ubuntu autoinstall cannot force FIRMWARE=$FIRMWARE; boot the target in that mode and leave it auto" ;;
+    *) die "FIRMWARE must be auto, bios or uefi" ;;
+esac
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ./setup-server.sh"
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"

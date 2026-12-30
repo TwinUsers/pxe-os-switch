@@ -40,3 +40,5 @@ After install: SSH to the target's DHCP address (router leases) as the
 --user account with the password you gave switch.sh.
 Root has the same password as that user (NetBSD base has no doas/sudo),
 so `su -` from it works.
+
+Firmware: BIOS only; `--firmware uefi` is refused. Native bootblocks, not GRUB.

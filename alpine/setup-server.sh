@@ -44,6 +44,20 @@ case "$ALPINE_ARCH" in
     x86|x86_64) ;;
     *) die "ALPINE_ARCH must be x86 (32-bit) or x86_64" ;;
 esac
+# Firmware -> answers BOOTLOADER/DISKLABEL (GRUB either way;
+# partition scheme follows firmware: UEFI->GPT+ESP, BIOS->dos/MBR).
+# auto = historical default (grub + dos).
+FIRMWARE=${FIRMWARE:-auto}
+case "$FIRMWARE" in auto|bios|uefi) ;; *) die "FIRMWARE must be auto, bios or uefi" ;; esac
+if [ "$ALPINE_ARCH" = x86 ]; then
+    [ "$FIRMWARE" = uefi ] && die "alpine i386 is BIOS only; FIRMWARE=uefi not supported"
+    BOOTLOADER=grub; DISKLABEL=dos
+elif [ "$FIRMWARE" = uefi ]; then
+    BOOTLOADER=grub-efi; DISKLABEL=gpt
+else
+    BOOTLOADER=grub; DISKLABEL=dos
+fi
+echo "Firmware: $FIRMWARE -> BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL"
 if [ "$ALPINE_ARCH" = x86 ] && [ "$KERNEL_FLAVOR" != lts ]; then
     die "32-bit x86 netboot only ships the lts kernel; set KERNEL_FLAVOR=lts"
 fi
@@ -177,12 +191,18 @@ s = re.sub(r'\$1=="[^"]*"', '$1=="' + user + '"', s)
 h = os.environ["PASSWORD_HASH_SHA512"]
 s = re.sub(r"^export USER_PASSWORD_HASH=.*$",
            "export USER_PASSWORD_HASH='" + h + "'", s, flags=re.M)
+# Bootloader/disk label from --firmware (idempotent).
+for key in ("BOOTLOADER", "DISKLABEL"):
+    val = os.environ[key]
+    s, n = re.subn(r"^export " + key + r"=.*$", "export " + key + "=" + val, s, flags=re.M)
+    if not n:
+        s += "\nexport " + key + "=" + val + "\n"
 # DHCP provides DNS; drop any hardcoded nameserver from an old answers file.
 s = re.sub(r"^printf 'nameserver [^']*' > \"$root/etc/resolv\.conf\"\n", "", s, flags=re.M)
 open(path, "w").write(s)
 PYEOF
 done
-echo "Answers: user=$ADMIN_USER, DHCP IPv4 + IPv6 autoconfig"
+echo "Answers: user=$ADMIN_USER, DHCP IPv4 + IPv6 autoconfig, BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL"
 
 log "Building autoinstall overlay"
 stage=$(mktemp -d)
@@ -210,9 +230,13 @@ backup_if_present() {
 mkdir -p /etc/dnsmasq.d
 backup_if_present /etc/dnsmasq.d/alpine-pxe.conf
 render "$script_dir/templates/dnsmasq-alpine-pxe.conf.in" /etc/dnsmasq.d/alpine-pxe.conf
-if [ "$ALPINE_ARCH" = x86 ]; then
-    # BIOS-only for 32-bit: drop the x86_64 UEFI chainload lines.
+if [ "$ALPINE_ARCH" = x86 ] || { [ "$BOOTLOADER" = grub ] && [ "$FIRMWARE" = bios ]; }; then
+    # BIOS-only: drop the x86_64 UEFI chainload lines so a UEFI-mode
+    # PXE boot cannot start an install that would write a BIOS grub.
     sed -i -e '/efi64/d' -e '/ipxe\.efi/d' /etc/dnsmasq.d/alpine-pxe.conf
+elif [ "$BOOTLOADER" = grub-efi ]; then
+    # UEFI-only: drop BIOS chainload lines for the same reason.
+    sed -i -e '/tag:bios/d' /etc/dnsmasq.d/alpine-pxe.conf
 fi
 
 if [ -d /etc/nginx/sites-available ]; then

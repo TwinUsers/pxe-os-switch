@@ -2,6 +2,7 @@
 # Switch the PXE server between OS installers.
 # Usage: sudo ./switch.sh <os> --user NAME [--password PASS]
 #                          [--arch i386|amd64] [--release X] [--install]
+#                          [--firmware auto|bios|uefi]
 #   os: netbsd | alpine | debian | ubuntu
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk
@@ -15,6 +16,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 os=${1:-}; shift || true
 arch=i386; arch_set=0; install=0; release=; mac=; server_ip=; iface=; gateway=
+firmware=auto
 admin_user=; password=${PXE_PASSWORD:-}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -26,21 +28,22 @@ while [ $# -gt 0 ]; do
     --gateway) gateway=${2:?--gateway needs an IPv4 address}; shift 2;;
     --user) admin_user=${2:?--user needs a name}; shift 2;;
     --password) password=${2:?--password needs a value}; shift 2;;
+    --firmware) firmware=${2:?--firmware needs auto, bios or uefi}; shift 2;;
     --install) install=1; shift;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
 case "$os" in netbsd|alpine|debian|ubuntu|arch) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--install]" >&2; exit 1;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--install]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
+case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
 [ -n "$admin_user" ] || { echo "--user NAME is required (no default user)" >&2; exit 1; }
 case "$admin_user" in
   root|*[!a-z0-9_-]*|[0-9-]*) echo "--user must be a plain lowercase username (not root)" >&2; exit 1;;
 esac
 [ ${#admin_user} -le 32 ] || { echo "--user too long (max 32)" >&2; exit 1; }
 [ -n "$password" ] || { echo "password required: --password PASS or PXE_PASSWORD env (no default password)" >&2; exit 1; }
-[ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 
 { [ "$os" = alpine ] || [ "$os" = arch ]; } && [ $arch_set = 0 ] && arch=amd64
 # Arch availability per OS.
@@ -52,6 +55,29 @@ case "$os:$arch" in
   ubuntu:i386)
     echo "Ubuntu dropped i386 after 18.04; use --arch amd64" >&2; exit 1;;
 esac
+# Firmware support per OS. Partition scheme follows firmware
+# (UEFI->GPT+ESP, BIOS->MBR or the kit's existing BIOS layout).
+# Refuse unsupported combos here, before anything on the server is touched.
+fw_refuse() { echo "$os/$arch: $1" >&2; exit 1; }
+case "$os" in
+  netbsd)
+    [ "$firmware" = uefi ] && fw_refuse "BIOS only (pxeboot_ia32 + MBR install); --firmware uefi not supported"
+    ;;
+  alpine|debian)
+    if [ "$arch" = i386 ] && [ "$firmware" = uefi ]; then
+      fw_refuse "i386 is BIOS only here (UEFI chainload is x86_64 iPXE); --firmware uefi not supported"
+    fi
+    ;;
+  ubuntu)
+    if [ "$firmware" != auto ]; then
+      fw_refuse "subiquity autoinstall cannot force firmware mode; boot the target in the mode you want (UEFI->GPT, BIOS->MBR) and leave --firmware auto"
+    fi
+    ;;
+  arch)
+    : # amd64 bios/uefi both supported (GRUB either way)
+    ;;
+esac
+[ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 [ "$arch" = amd64 ] && echo "NOTE: amd64 needs a 64-bit CPU on the target."
 # Default releases; --release overrides.
 case "$os:$arch" in
@@ -127,9 +153,9 @@ case "$os" in
     rm -f /srv/alpine-pxe/www/answers/default.answers;;
 esac
 
-echo "==> Setting up $os/$arch release $release PXE server (install=$install, user=$admin_user)"
+echo "==> Setting up $os/$arch release $release PXE server (install=$install, user=$admin_user, firmware=$firmware)"
 ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
-  ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 \
+  ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 FIRMWARE=$firmware \
   PASSWORD_HASH_BCRYPT=$hash_bcrypt "./$os/setup-server.sh"
 
 echo

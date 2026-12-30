@@ -9,6 +9,7 @@ ADMIN_USER="__ADMIN_USER__"
 ADMIN_PASSWORD_HASH='__ADMIN_PASSWORD_HASH__'
 HOSTNAME="__HOSTNAME__"
 TIMEZONE="__TIMEZONE__"
+FIRMWARE_REQ="__FIRMWARE__"
 
 MAC=$(ip -o link show | grep -v ' lo:' | grep -oE 'link/ether [0-9a-f:]{17}' | head -n 1 | cut -d' ' -f2)
 status() {
@@ -29,7 +30,17 @@ DISK="/dev/$DISK_NAME"
 case "$DISK_NAME" in nvme*|mmcblk*) P="${DISK}p" ;; *) P="$DISK" ;; esac
 echo "Installing Arch to $DISK (ERASING it)"
 
-if [ -d /sys/firmware/efi ]; then UEFI=1; else UEFI=0; fi
+# Firmware selection (GRUB either way, GPT both): auto detects from
+# the boot mode; uefi requires an EFI boot, bios forces i386-pc grub.
+if [ -d /sys/firmware/efi ]; then BOOTED_UEFI=1; else BOOTED_UEFI=0; fi
+case "$FIRMWARE_REQ" in
+    uefi)
+        [ "$BOOTED_UEFI" = 1 ] || die "firmware=uefi forced but target booted in BIOS mode; enable UEFI PXE"
+        UEFI=1 ;;
+    bios) UEFI=0 ;;
+    *) UEFI=$BOOTED_UEFI ;;
+esac
+echo "Firmware: req=$FIRMWARE_REQ booted_uefi=$BOOTED_UEFI -> UEFI=$UEFI (GPT, GRUB)"
 
 # pacstrap needs working DNS + internet on the target. The live env gets
 # DHCP from systemd-networkd; wait briefly for it to settle.

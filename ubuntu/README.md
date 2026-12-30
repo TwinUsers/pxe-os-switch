@@ -36,3 +36,6 @@ DHCP address from your router's leases. User/password via switch.sh
 Note: the target needs enough RAM for the live installer (~2 GB+) and
 internet access to fetch the ISO, or point `ISO_URL` at a local copy
 served by nginx.
+
+Firmware: `--firmware` non-auto is refused — subiquity cannot force it.
+Boot the target in UEFI (GPT) or BIOS (MBR) mode; auto detects.

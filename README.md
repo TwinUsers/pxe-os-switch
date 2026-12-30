@@ -48,6 +48,25 @@ sudo PXE_PASSWORD='s3cret' ./switch.sh netbsd --user alice --install
 Alpine `3.25.1` amd64 / `3.18.12` i386 (newer i386 needs SSE2, target can't), Debian `12`/`13` or
 `bookworm`/`trixie`, Ubuntu `24.04`/`22.04`.
 
+`--firmware auto|bios|uefi` (default `auto`) forces the boot mode;
+GRUB is the bootloader either way and the partition scheme follows
+firmware (UEFI->GPT+ESP, BIOS->MBR/dos or the kit's existing BIOS
+layout). Forcing a mode also restricts PXE chainload to that mode, so
+boot the target accordingly. Support:
+
+| OS | bios | uefi | auto |
+|---|---|---|---|
+| NetBSD i386 | yes (only mode) | refused | BIOS |
+| Alpine i386 | yes (only mode) | refused | BIOS, grub/dos |
+| Alpine amd64 | grub + dos | grub-efi + gpt | grub + dos (as before) |
+| Debian i386 | grub-pc + msdos | refused | BIOS |
+| Debian amd64 | grub-pc + msdos | grub-efi + gpt + ESP | installer detects |
+| Ubuntu amd64 | refused* | refused* | subiquity detects |
+| Arch amd64 | grub i386-pc, GPT+bios_grub | grub x86_64-efi, GPT+ESP | detects, GPT |
+
+*Ubuntu: subiquity autoinstall cannot force firmware mode — boot the
+target in the mode you want and leave `--firmware auto`.
+
 Server IP/interface auto-detect from the default route; override with
 `--server-ip A.B.C.D --interface eth0` (gateway likewise `--gateway`).
 

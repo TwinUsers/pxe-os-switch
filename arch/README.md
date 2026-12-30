@@ -52,3 +52,7 @@ Caveats:
   whole `arch/x86_64/` tree either way, but this is unproven.
 - First-disk detection is `lsblk` order; a target with several disks
   may not pick the one you expect. Probe first and check `lsblk`.
+
+Firmware: `--firmware bios|uefi` via switch.sh forces GRUB i386-pc
+(bios_grub partition) or x86_64-efi (ESP), GPT either way; auto detects
+from the boot mode. Forcing uefi on a BIOS-booted target aborts the install.

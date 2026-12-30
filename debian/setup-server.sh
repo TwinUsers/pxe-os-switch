@@ -43,6 +43,25 @@ if [ "$ARCH" = i386 ] && [ "$SUITE" = trixie ]; then
     die "Debian 13 trixie has no i386 installer; use --release 12"
 fi
 case "$ALLOW_INSTALL" in 0|1) ;; *) die "ALLOW_INSTALL must be 0 or 1" ;; esac
+# Firmware -> preseed block (GRUB either way: grub-efi on UEFI/GPT,
+# grub-pc on BIOS/msdos). auto = installer detects firmware (no extra
+# answers, historical behaviour).
+FIRMWARE=${FIRMWARE:-auto}
+case "$FIRMWARE" in auto|bios|uefi) ;; *) die "FIRMWARE must be auto, bios or uefi" ;; esac
+EFF_FIRMWARE=$FIRMWARE
+if [ "$ARCH" = i386 ]; then
+    [ "$FIRMWARE" = uefi ] && die "debian i386 is BIOS only here (UEFI chainload is x86_64 iPXE); FIRMWARE=uefi not supported"
+    EFF_FIRMWARE=bios
+fi
+case "$EFF_FIRMWARE" in
+    uefi) FIRMWARE_PRESEED="# UEFI + GPT (forced): guided recipe creates the ESP, grub-efi.
+d-i partman-efi/non_efi_system boolean true
+d-i partman-partitioning/default_label string gpt" ;;
+    bios) FIRMWARE_PRESEED="# BIOS + MBR (forced): grub-pc.
+d-i partman-partitioning/default_label string msdos" ;;
+    *) FIRMWARE_PRESEED="# Firmware: auto (installer detects boot mode)." ;;
+esac
+echo "Firmware: $FIRMWARE (effective $EFF_FIRMWARE)"
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ARCH=$ARCH ALLOW_INSTALL=$ALLOW_INSTALL ./setup-server.sh"
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
@@ -53,7 +72,7 @@ ip -4 addr show dev "$PXE_INTERFACE" | grep -qw "$PXE_IP" || \
 log "Installing dnsmasq, nginx and iPXE"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y dnsmasq nginx ipxe curl ca-certificates
+apt-get install -y dnsmasq nginx ipxe curl ca-certificates python3
 
 mkdir -p "$TFTP_ROOT" "$HTTP_ROOT"
 # iPXE binaries: BIOS (undionly) and x86_64 UEFI if present.
@@ -103,12 +122,28 @@ render() {
 log "Rendering boot script, preseeds and configs"
 render "$script_dir/templates/boot.ipxe.in" "$HTTP_ROOT/boot.ipxe"
 render "$script_dir/templates/preseed.cfg.in" "$HTTP_ROOT/preseed.cfg"
+FIRMWARE_PRESEED=$FIRMWARE_PRESEED python3 - "$HTTP_ROOT/preseed.cfg" <<'PYEOF'
+import os, sys
+path = sys.argv[1]
+s = open(path).read()
+assert "__FIRMWARE_PRESEED__" in s
+open(path, "w").write(s.replace("__FIRMWARE_PRESEED__", os.environ["FIRMWARE_PRESEED"]))
+PYEOF
 render "$script_dir/templates/preseed-probe.cfg.in" "$HTTP_ROOT/preseed-probe.cfg"
 chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
 
 mkdir -p /etc/dnsmasq.d
 [ -e /etc/dnsmasq.d/debian-pxe.conf ] && cp -a /etc/dnsmasq.d/debian-pxe.conf "/etc/dnsmasq.d/debian-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
 render "$script_dir/templates/dnsmasq-debian-pxe.conf.in" /etc/dnsmasq.d/debian-pxe.conf
+# Force PXE boot mode to match the forced install mode (explicit only;
+# auto serves both, as before). Wrong-mode PXE gets no bootfile.
+if [ "$FIRMWARE" != auto ]; then
+    if [ "$EFF_FIRMWARE" = bios ]; then
+        sed -i -e '/efi64/d' -e '/ipxe\.efi/d' /etc/dnsmasq.d/debian-pxe.conf
+    elif [ "$EFF_FIRMWARE" = uefi ]; then
+        sed -i -e '/tag:bios/d' /etc/dnsmasq.d/debian-pxe.conf
+    fi
+fi
 if [ -d /etc/nginx/sites-available ]; then
     render "$script_dir/templates/nginx-debian-pxe.conf.in" /etc/nginx/sites-available/debian-pxe
     mkdir -p /etc/nginx/sites-enabled

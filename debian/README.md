@@ -31,3 +31,6 @@ installer anyway), so the old 32-bit CPU should run it. 512 MB RAM is tight
 for debian-installer but workable in text mode; the preseed avoids
 tasksel/desktops. amd64 will not boot on the target at all (32-bit CPU) —
 that option is for other machines.
+
+Firmware: `--firmware bios|uefi` via switch.sh (amd64 only for uefi) preseeds
+msdos+grub-pc or gpt+ESP+grub-efi; auto lets the installer detect. i386 BIOS only.

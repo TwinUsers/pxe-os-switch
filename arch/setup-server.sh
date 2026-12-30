@@ -46,6 +46,11 @@ case "$RELEASE" in
     *) die "RELEASE must be 'latest' or an ISO version like 2026.12.01 (got: $RELEASE)" ;;
 esac
 case "$ALLOW_INSTALL" in 0|1) ;; *) die "ALLOW_INSTALL must be 0 or 1" ;; esac
+# Firmware: bios/uefi both supported, GRUB either way (ESP on UEFI,
+# bios_grub partition on BIOS; GPT both, as before). auto = detect.
+FIRMWARE=${FIRMWARE:-auto}
+case "$FIRMWARE" in auto|bios|uefi) ;; *) die "FIRMWARE must be auto, bios or uefi" ;; esac
+echo "Firmware: $FIRMWARE"
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ARCH=$ARCH ALLOW_INSTALL=$ALLOW_INSTALL ./setup-server.sh"
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
@@ -112,6 +117,7 @@ render() {
         -e "s|__ARCH__|$(sed_escape "$ARCH")|g" \
         -e "s|__RELEASE__|$(sed_escape "$RELEASE")|g" \
         -e "s|__ALLOW_INSTALL__|$(sed_escape "$ALLOW_INSTALL")|g" \
+        -e "s|__FIRMWARE__|$(sed_escape "$FIRMWARE")|g" \
         -e "s|__KERNEL_ARGS__|$(sed_escape "$KERNEL_ARGS")|g" \
         -e "s|__TFTP_ROOT__|$(sed_escape "$TFTP_ROOT")|g" \
         -e "s|__HTTP_ROOT__|$(sed_escape "$HTTP_ROOT")|g" \
@@ -127,6 +133,13 @@ chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
 mkdir -p /etc/dnsmasq.d
 [ -e /etc/dnsmasq.d/arch-pxe.conf ] && cp -a /etc/dnsmasq.d/arch-pxe.conf "/etc/dnsmasq.d/arch-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
 render "$script_dir/templates/dnsmasq-arch-pxe.conf.in" /etc/dnsmasq.d/arch-pxe.conf
+# Force PXE boot mode when firmware is forced.
+# auto serves both, as before. Wrong-mode PXE gets no bootfile.
+if [ "$FIRMWARE" = bios ]; then
+    sed -i -e '/efi64/d' -e '/ipxe\.efi/d' /etc/dnsmasq.d/arch-pxe.conf
+elif [ "$FIRMWARE" = uefi ]; then
+    sed -i -e '/tag:bios/d' /etc/dnsmasq.d/arch-pxe.conf
+fi
 if [ -d /etc/nginx/sites-available ]; then
     render "$script_dir/templates/nginx-arch-pxe.conf.in" /etc/nginx/sites-available/arch-pxe
     mkdir -p /etc/nginx/sites-enabled

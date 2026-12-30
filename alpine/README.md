@@ -110,3 +110,7 @@ headless, these must already be set (borrow a keyboard/monitor once if not):
 
 After install, find the machine by its DHCP lease (hostname `alpine`) and
 SSH in with the key from the answer file.
+
+Firmware: `--firmware bios|uefi` via switch.sh (amd64 only for uefi) sets
+`BOOTLOADER=grub`/`DISKLABEL=dos` or `BOOTLOADER=grub-efi`/`DISKLABEL=gpt`
+in the served answers; auto keeps grub/dos. i386 is BIOS only.

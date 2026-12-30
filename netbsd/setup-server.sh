@@ -27,6 +27,12 @@ ADMIN_PASSWORD_HASH=$PASSWORD_HASH_BCRYPT
 [ -n "${RELEASE:-}" ] && NETBSD_VERSION=$RELEASE
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
+# Firmware: BIOS/MBR only (pxeboot_ia32 + MBR install script).
+case "${FIRMWARE:-auto}" in
+    auto|bios) ;;
+    uefi) die "netbsd is BIOS/MBR only; FIRMWARE=uefi not supported" ;;
+    *) die "FIRMWARE must be auto, bios or uefi" ;;
+esac
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ./setup-server.sh"
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"

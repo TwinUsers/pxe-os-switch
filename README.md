@@ -139,6 +139,53 @@ Per-OS details and caveats: each subfolder's README.md
 hardware; NetBSD amd64 uses the same BIOS pxeboot (shipped in the amd64
 release tree) with amd64 kernel/sets, render-checked only; the rest are syntax/render-checked, not hardware-tested.
 
+## Examples
+
+Password SSH login is on by default; `--ssh-key FILE` is optional
+(add `--ssh-password-auth no` for key-only). Probe mode is the default
+(installer boots, disk untouched); add `--install` to erase and install.
+
+```sh
+# Alpine (amd64 latest; --arch i386 for old hardware)
+sudo PXE_PASSWORD='yourpass' ./switch.sh alpine --user alice
+sudo PXE_PASSWORD='yourpass' ./switch.sh alpine --user alice --install
+
+# Debian 12 i386 / 13 amd64
+sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch i386 --release 12 --install
+sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch amd64 --install
+
+# Ubuntu 24.04 amd64
+sudo PXE_PASSWORD='yourpass' ./switch.sh ubuntu --user alice --arch amd64 --install
+
+# Arch (latest)
+sudo PXE_PASSWORD='yourpass' ./switch.sh arch --user alice --install
+
+# Fedora 45 / Rocky 10 / AlmaLinux 10 / CentOS Stream 10
+sudo PXE_PASSWORD='yourpass' ./switch.sh fedora --user alice --install
+sudo PXE_PASSWORD='yourpass' ./switch.sh rocky --user alice --install
+sudo PXE_PASSWORD='yourpass' ./switch.sh alma --user alice --release 9 --install
+sudo PXE_PASSWORD='yourpass' ./switch.sh centos --user alice --install
+
+# NetBSD 11.1 (needs target MAC; --arch amd64 for 64-bit)
+sudo PXE_PASSWORD='yourpass' ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:ee:ff --install
+
+# OpenBSD 8.0 (needs target MAC)
+sudo PXE_PASSWORD='yourpass' ./switch.sh openbsd --user alice --mac aa:bb:cc:dd:ee:ff --install
+
+# NixOS 26.11 (then run the curl command it prints on the target)
+sudo PXE_PASSWORD='yourpass' ./switch.sh nixos --user alice --install
+
+# Proxmox VE 9.3 (password becomes root password too)
+sudo PXE_PASSWORD='yourpass' ./switch.sh proxmox --user alice --install
+
+# With SSH key, hostname, UEFI forced
+sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch amd64 \
+  --ssh-key ~/.ssh/id_ed25519.pub --hostname myhost --firmware uefi --install
+```
+
+After installing, find the target in your router's DHCP leases and
+`ssh alice@<target-ip>`.
+
 LAN only: PXE relies on DHCP broadcasts, so server and target must be
 on the same subnet. Do not expose port 8080 (80 for OpenBSD) beyond the LAN - the
 preseed/answers contain the password hash over plain HTTP.

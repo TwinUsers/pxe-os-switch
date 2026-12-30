@@ -17,6 +17,8 @@ ADMIN_USER_ENV=${ADMIN_USER:-}
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
 PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
 TARGET_DISK_ENV=${TARGET_DISK:-}
+EXTRA_PACKAGES_ENV=${EXTRA_PACKAGES:-}; TIMEZONE_ENV=${TIMEZONE:-}; KEYMAP_ENV=${KEYMAP:-}
+LOCALE_ENV=${LOCALE:-}; DOMAIN_ENV=${DOMAIN:-}; SWAP_SIZE_ENV=${SWAP_SIZE:-}; FILESYSTEM_ENV=${FILESYSTEM:-}
 . "$script_dir/config.env"
 # Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
@@ -126,6 +128,48 @@ d-i partman-partitioning/default_label string msdos" ;;
 esac
 echo "Firmware: $FIRMWARE (effective $EFF_FIRMWARE)"
 
+# --- switch.sh options (env; empty/absent = current defaults, so a
+# standalone run renders exactly as before). Env wins over config.env
+# (TIMEZONE); the rest have no config.env entry. Validated here too
+# because these setups may run standalone.
+EXTRA_PACKAGES=$EXTRA_PACKAGES_ENV
+KEYMAP=${KEYMAP_ENV:-gb}
+LOCALE=${LOCALE_ENV:-en_GB.UTF-8}
+DOMAIN=${DOMAIN_ENV:-lan}
+SWAP_SIZE=$SWAP_SIZE_ENV
+FILESYSTEM=$FILESYSTEM_ENV
+TIMEZONE=${TIMEZONE_ENV:-${TIMEZONE:-Europe/London}}
+case "$LOCALE" in *[!A-Za-z0-9_.@-]*|.*|*..*|'') die "LOCALE must look like en_GB.UTF-8 (got: $LOCALE)" ;; esac
+case "$KEYMAP" in *[!a-z0-9_-]*|'') die "KEYMAP must be an xkb layout like gb or us (got: $KEYMAP)" ;; esac
+case "$DOMAIN" in *[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-|*.-*|*-.*|'') die "DOMAIN must be a DNS domain like lan or home.arpa (got: $DOMAIN)" ;; esac
+case "$TIMEZONE" in *[!A-Za-z0-9_+/-]*|/*|*/|*//*|*..*|'') die "TIMEZONE must be a tzdata name like Europe/London (got: $TIMEZONE)" ;; esac
+case "$FILESYSTEM" in ''|ext4|xfs|btrfs) ;; *) die "FILESYSTEM must be ext4, xfs or btrfs (got: $FILESYSTEM)" ;; esac
+case "$SWAP_SIZE" in
+    ''|none) ;;
+    *[!0-9]*) die "SWAP_SIZE must be empty, none, or a size in MiB (got: $SWAP_SIZE)" ;;
+    *) { [ "$SWAP_SIZE" -ge 1 ] && [ "$SWAP_SIZE" -le 1048576 ]; } || die "SWAP_SIZE must be 1-1048576 MiB or none (got: $SWAP_SIZE)" ;;
+esac
+case "$EXTRA_PACKAGES" in ,*|*,|*,,*) die "EXTRA_PACKAGES must be a comma-separated package list with no empty entries" ;; esac
+EXTRA_PACKAGES_SPACE=
+_rest=$EXTRA_PACKAGES
+while [ -n "$_rest" ]; do
+    case "$_rest" in *,*) _pkg=${_rest%%,*}; _rest=${_rest#*,} ;; *) _pkg=$_rest; _rest= ;; esac
+    case "$_pkg" in ''|*[!a-z0-9+.-]*|[!a-z0-9]*) die "EXTRA_PACKAGES: bad package name '$_pkg' (comma-separated, no spaces)" ;; esac
+    EXTRA_PACKAGES_SPACE="$EXTRA_PACKAGES_SPACE $_pkg"
+done
+unset _rest _pkg
+# Root filesystem for the expert recipe (atomic default is ext4).
+ROOT_FILESYSTEM=${FILESYSTEM:-ext4}
+# Recipe name: atomic untouched unless SWAP_SIZE forces expert_recipe.
+if [ -n "$SWAP_SIZE" ]; then RECIPE_NAME=pxe; else RECIPE_NAME=atomic; fi
+# partman recipe sizes are decimal MB, not MiB, and partman rounds to
+# 1MiB alignment: convert MiB -> MB rounding up so the aligned swap
+# partition lands on the requested MiB (see preseed template).
+SWAP_RECIPE_MB=
+if [ -n "$SWAP_SIZE" ] && [ "$SWAP_SIZE" != none ]; then
+    SWAP_RECIPE_MB=$(( (SWAP_SIZE * 1048576 + 999999) / 1000000 ))
+fi
+
 [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ARCH=$ARCH ALLOW_INSTALL=$ALLOW_INSTALL ./setup-server.sh"
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
 ip link show dev "$PXE_INTERFACE" >/dev/null 2>&1 || die "interface $PXE_INTERFACE not found"
@@ -178,10 +222,11 @@ install -m 0644 "$tmp/debian-installer/$ARCH/linux" "$HTTP_ROOT/linux"
 install -m 0644 "$tmp/debian-installer/$ARCH/initrd.gz" "$HTTP_ROOT/initrd.gz"
 
 if [ "$ALLOW_INSTALL" = 1 ]; then
-    KERNEL_ARGS="auto=true priority=critical preseed/url=http://$PXE_IP:$HTTP_PORT/preseed.cfg netcfg/choose_interface=auto hostname=$HOSTNAME domain=lan --- quiet"
+    KERNEL_ARGS="auto=true priority=critical preseed/url=http://$PXE_IP:$HTTP_PORT/preseed.cfg netcfg/choose_interface=auto hostname=$HOSTNAME domain=$DOMAIN --- quiet"
 else
-    KERNEL_ARGS="preseed/url=http://$PXE_IP:$HTTP_PORT/preseed-probe.cfg hostname=$HOSTNAME domain=lan --- quiet"
+    KERNEL_ARGS="preseed/url=http://$PXE_IP:$HTTP_PORT/preseed-probe.cfg hostname=$HOSTNAME domain=$DOMAIN --- quiet"
 fi
+
 
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 # Hash-bearing served files: nginx-only read (0640 root:NGINX_USER),
@@ -218,8 +263,22 @@ render() {
         -e "s|__SSH_PUBKEY__|$(sed_escape "$SSH_PUBKEY")|g" \
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
+        -e "s|__LOCALE__|$(sed_escape "$LOCALE")|g" \
+        -e "s|__KEYMAP__|$(sed_escape "$KEYMAP")|g" \
+        -e "s|__DOMAIN__|$(sed_escape "$DOMAIN")|g" \
+        -e "s|__EXTRA_PACKAGES_SPACE__|$(sed_escape "$EXTRA_PACKAGES_SPACE")|g" \
+        -e "s|__FILESYSTEM__|$(sed_escape "$FILESYSTEM")|g" \
+        -e "s|__ROOT_FILESYSTEM__|$(sed_escape "$ROOT_FILESYSTEM")|g" \
+        -e "s|__RECIPE_NAME__|$(sed_escape "$RECIPE_NAME")|g" \
+        -e "s|__SWAP_RECIPE_MB__|$(sed_escape "$SWAP_RECIPE_MB")|g" \
         "$1" | { if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi; } \
-             | { if [ -n "$TARGET_IP_STATIC" ]; then sed -e 's| *__STATIC_LINE__||g' -e '/__DHCP_LINE__/d'; else sed -e 's| *__DHCP_LINE__||g' -e '/__STATIC_LINE__/d'; fi; } > "$2"
+             | { if [ -n "$TARGET_IP_STATIC" ]; then sed -e 's| *__STATIC_LINE__||g' -e '/__DHCP_LINE__/d'; else sed -e 's| *__DHCP_LINE__||g' -e '/__STATIC_LINE__/d'; fi; } \
+             | { if [ -n "$FILESYSTEM" ]; then sed 's| *__FS_LINE__||g'; else sed '/__FS_LINE__/d'; fi; } \
+             | { if [ -n "$SWAP_SIZE" ]; then sed 's| *__RECIPE_LINE__||g'; else sed '/__RECIPE_LINE__/d'; fi; } \
+             | { if [ -n "$SWAP_RECIPE_MB" ]; then sed 's| *__SWAP_PART_LINE__||g'; else sed '/__SWAP_PART_LINE__/d'; fi; } \
+             | { if [ "$SWAP_SIZE" = none ]; then sed 's| *__NOSWAP_LINE__||g'; else sed '/__NOSWAP_LINE__/d'; fi; } \
+             | { if [ "$EFF_FIRMWARE" != bios ]; then sed 's| *__ESP_LINE__||g'; else sed '/__ESP_LINE__/d'; fi; } \
+             | { if [ "$EFF_FIRMWARE" != uefi ]; then sed 's| *__BIOSGRUB_LINE__||g'; else sed '/__BIOSGRUB_LINE__/d'; fi; } > "$2"
 }
 
 log "Rendering boot script, preseeds and configs"

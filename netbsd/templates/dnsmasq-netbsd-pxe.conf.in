@@ -13,7 +13,7 @@ dhcp-ignore=tag:!known
 dhcp-host=__TARGET_MAC__,set:target,__TARGET_IP____HOSTNAME_FIELD__,infinite
 dhcp-option=tag:target,option:router,__GATEWAY_IP__
 dhcp-option=tag:target,option:dns-server,__DNS_IP__
-dhcp-option=tag:target,option:domain-name,lan
+dhcp-option=tag:target,option:domain-name,__DOMAIN_DNS__
 
 enable-tftp
 tftp-root=__TFTP_ROOT__

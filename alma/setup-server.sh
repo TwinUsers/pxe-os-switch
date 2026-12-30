@@ -23,6 +23,8 @@ ADMIN_USER_ENV=${ADMIN_USER:-}
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
 PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}; PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}
 TARGET_DISK=${TARGET_DISK:-}; TARGET_DISK=${TARGET_DISK#/dev/}
+EXTRA_PACKAGES_ENV=${EXTRA_PACKAGES:-}; TIMEZONE_ENV=${TIMEZONE:-}; KEYMAP_ENV=${KEYMAP:-}
+LOCALE_ENV=${LOCALE:-}; DOMAIN_ENV=${DOMAIN:-}; SWAP_SIZE_ENV=${SWAP_SIZE:-}; FILESYSTEM_ENV=${FILESYSTEM:-}
 . "$script_dir/config.env"
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
@@ -131,6 +133,72 @@ REPO_URL=${REPO_URL//__RELEASE__/$RELEASE}
 APPSTREAM_URL=${REPO_URL/BaseOS/AppStream}
 echo "Firmware: $FIRMWARE (kickstart autopart follows boot mode; forcing restricts PXE chainload)"
 
+# --- switch.sh options (env; empty/absent = current defaults, so a
+# standalone run renders exactly as before). Env wins over config.env
+# (TIMEZONE); the rest have no config.env entry. Validated here too
+# because these setups may run standalone.
+EXTRA_PACKAGES=$EXTRA_PACKAGES_ENV
+KEYMAP=${KEYMAP_ENV:-gb}
+LOCALE=${LOCALE_ENV:-en_GB.UTF-8}
+DOMAIN=${DOMAIN_ENV:-lan}
+SWAP_SIZE=$SWAP_SIZE_ENV
+FILESYSTEM=$FILESYSTEM_ENV
+TIMEZONE=${TIMEZONE_ENV:-${TIMEZONE:-Europe/London}}
+case "$LOCALE" in *[!A-Za-z0-9_.@-]*|.*|*..*|'') die "LOCALE must look like en_GB.UTF-8 (got: $LOCALE)" ;; esac
+case "$KEYMAP" in *[!a-z0-9_-]*|'') die "KEYMAP must be an xkb layout like gb or us (got: $KEYMAP)" ;; esac
+case "$DOMAIN" in *[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-|*.-*|*-.*|'') die "DOMAIN must be a DNS domain like lan or home.arpa (got: $DOMAIN)" ;; esac
+case "$TIMEZONE" in *[!A-Za-z0-9_+/-]*|/*|*/|*//*|*..*|'') die "TIMEZONE must be a tzdata name like Europe/London (got: $TIMEZONE)" ;; esac
+case "$FILESYSTEM" in ''|ext4|xfs|btrfs) ;; *) die "FILESYSTEM must be ext4, xfs or btrfs (got: $FILESYSTEM)" ;; esac
+case "$SWAP_SIZE" in
+    ''|none) ;;
+    *[!0-9]*) die "SWAP_SIZE must be empty, none, or a size in MiB (got: $SWAP_SIZE)" ;;
+    *) { [ "$SWAP_SIZE" -ge 1 ] && [ "$SWAP_SIZE" -le 1048576 ]; } || die "SWAP_SIZE must be 1-1048576 MiB or none (got: $SWAP_SIZE)" ;;
+esac
+case "$EXTRA_PACKAGES" in ,*|*,|*,,*) die "EXTRA_PACKAGES must be a comma-separated package list with no empty entries" ;; esac
+EXTRA_PACKAGES_SPACE=
+_rest=$EXTRA_PACKAGES
+while [ -n "$_rest" ]; do
+    case "$_rest" in *,*) _pkg=${_rest%%,*}; _rest=${_rest#*,} ;; *) _pkg=$_rest; _rest= ;; esac
+    case "$_pkg" in ''|*[!A-Za-z0-9._+-]*|[!A-Za-z0-9]*) die "EXTRA_PACKAGES: bad package name '$_pkg' (comma-separated, no spaces)" ;; esac
+    EXTRA_PACKAGES_SPACE="$EXTRA_PACKAGES_SPACE $_pkg"
+done
+unset _rest _pkg
+# Domain: only when DOMAIN is set explicitly does the kickstart
+# hostname become an FQDN (host.domain, which also sets the search
+# domain via NetworkManager); unset keeps the short hostname as before.
+if [ -n "$DOMAIN_ENV" ]; then HOSTNAME_FQDN="$HOSTNAME.$DOMAIN"; else HOSTNAME_FQDN=$HOSTNAME; fi
+# btrfs was removed from RHEL 8+ anaconda/kickstart; AlmaLinux 10
+# re-added it (deviation from RHEL), AlmaLinux 9 does not have it.
+if [ "$FILESYSTEM" = btrfs ]; then
+    case "$RELEASE" in
+        9|9.*) die "FILESYSTEM=btrfs not supported for AlmaLinux 9 (btrfs removed from RHEL-family anaconda; AlmaLinux 10 re-added it) - use ext4/xfs or --release 10" ;;
+    esac
+fi
+# autopart: default exactly as before. ext4/xfs via --fstype on the
+# plain layout; btrfs is a partitioning scheme (--type=btrfs, cannot
+# combine with --fstype). SWAP_SIZE set -> --noswap plus an exact-size
+# swapfile from %post (see ks.cfg.in); none -> just --noswap.
+AUTOPART_ARGS="--type=plain"
+case "$FILESYSTEM" in
+    '') ;;
+    ext4|xfs) AUTOPART_ARGS="--type=plain --fstype=$FILESYSTEM" ;;
+    btrfs) AUTOPART_ARGS="--type=btrfs" ;;
+esac
+[ -n "$SWAP_SIZE" ] && AUTOPART_ARGS="$AUTOPART_ARGS --noswap"
+SWAP_BYTES=
+if [ -n "$SWAP_SIZE" ] && [ "$SWAP_SIZE" != none ]; then
+    SWAP_BYTES=$((SWAP_SIZE * 1048576))
+fi
+# Extra packages, one per line for %packages (literal \n for GNU sed;
+# package names are validated above, so no sed-special characters).
+EXTRA_PACKAGES_LINES=
+_rest=$EXTRA_PACKAGES
+while [ -n "$_rest" ]; do
+    case "$_rest" in *,*) _pkg=${_rest%%,*}; _rest=${_rest#*,} ;; *) _pkg=$_rest; _rest= ;; esac
+    EXTRA_PACKAGES_LINES="${EXTRA_PACKAGES_LINES:+$EXTRA_PACKAGES_LINES\\n}$_pkg"
+done
+unset _rest _pkg
+
 [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ARCH=$ARCH ALLOW_INSTALL=$ALLOW_INSTALL ./setup-server.sh"
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
 ip link show dev "$PXE_INTERFACE" >/dev/null 2>&1 || die "interface $PXE_INTERFACE not found"
@@ -184,6 +252,7 @@ else
     KERNEL_ARGS="inst.repo=$REPO_URL ip=dhcp quiet"
 fi
 
+
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 render() {
     sed \
@@ -208,8 +277,18 @@ render() {
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
         -e "s|__TARGET_DISK__|$(sed_escape "$TARGET_DISK")|g" \
+        -e "s|__LOCALE__|$(sed_escape "$LOCALE")|g" \
+        -e "s|__KEYMAP__|$(sed_escape "$KEYMAP")|g" \
+        -e "s|__HOSTNAME_FQDN__|$(sed_escape "$HOSTNAME_FQDN")|g" \
+        -e "s|__AUTOPART_ARGS__|$(sed_escape "$AUTOPART_ARGS")|g" \
+        -e "s|__FILESYSTEM__|$(sed_escape "$FILESYSTEM")|g" \
+        -e "s|__SWAP_SIZE__|$(sed_escape "$SWAP_SIZE")|g" \
+        -e "s|__SWAP_BYTES__|$(sed_escape "$SWAP_BYTES")|g" \
+        -e "s|__EXTRA_PACKAGES_LINES__|$EXTRA_PACKAGES_LINES|g" \
         "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi \
-             | if [ -n "$TARGET_DISK" ]; then sed -e 's| *__DISK_LINE__||g' -e '/__NO_DISK_LINE__/d'; else sed -e '/__DISK_LINE__/d' -e 's| *__NO_DISK_LINE__||g'; fi > "$2"
+             | if [ -n "$TARGET_DISK" ]; then sed -e 's| *__DISK_LINE__||g' -e '/__NO_DISK_LINE__/d'; else sed -e '/__DISK_LINE__/d' -e 's| *__NO_DISK_LINE__||g'; fi \
+             | if [ -n "$EXTRA_PACKAGES" ]; then sed 's| *__EXTRA_PACKAGES_LINE__||g'; else sed '/__EXTRA_PACKAGES_LINE__/d'; fi \
+             | if [ -n "$SWAP_BYTES" ]; then sed 's| *__SWAPFILE_LINE__||g'; else sed '/__SWAPFILE_LINE__/d'; fi > "$2"
 }
 
 log "Rendering boot script, kickstart and configs"

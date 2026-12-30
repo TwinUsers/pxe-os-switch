@@ -5,6 +5,9 @@
 #                          [--firmware auto|bios|uefi] [--hostname NAME]
 #                          [--ssh-key FILE] [--ssh-password-auth yes|no]
 #                          [--ip A.B.C.D[/NN]] [--disk NAME]
+#                          [--packages a,b] [--timezone ZONE] [--keymap MAP]
+#                          [--locale LOC] [--domain NAME] [--swap SIZE|none]
+#                          [--filesystem ext4|xfs|btrfs]
 #   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk
@@ -22,12 +25,18 @@
 #   --disk NAME: target disk to erase/install to (sda, nvme0n1, vda;
 #     NetBSD/OpenBSD native names wd0/sd0). Default per OS - see README.
 #     Kickstart OSes erase ALL disks unless --disk restricts them.
+#   --packages a,b: extra packages on top of the minimal install.
+#   --timezone/--keymap/--locale/--domain: defaults Europe/London, gb,
+#     en_GB.UTF-8, lan. --swap SIZE|none (512M, 2G; default scaled).
+#     --filesystem ext4|xfs|btrfs (default per OS; NetBSD/OpenBSD FFS/UFS
+#     only, Alpine/Ubuntu ext4 only, no btrfs on Rocky/CentOS/Alma<10).
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 os=${1:-}; shift || true
 arch=i386; arch_set=0; install=0; release=; mac=; server_ip=; iface=; gateway=; hostname=
 firmware=auto; static_ip=; target_disk=
+extra_packages=; opt_timezone=; opt_keymap=; opt_locale=; opt_domain=; opt_swap=; opt_filesystem=
 admin_user=; password=${PXE_PASSWORD:-}; ssh_key_file=; ssh_pubkey=; ssh_password_auth=yes
 unset PXE_PASSWORD  # don't leak plaintext password to setup children
 while [ $# -gt 0 ]; do
@@ -46,12 +55,19 @@ while [ $# -gt 0 ]; do
     --ssh-password-auth) ssh_password_auth=${2:?--ssh-password-auth needs yes or no}; shift 2;;
     --ip) static_ip=${2:?--ip needs A.B.C.D or A.B.C.D/NN}; shift 2;;
     --disk) target_disk=${2:?--disk needs a disk name like sda or nvme0n1}; shift 2;;
+    --packages) extra_packages=${2:?--packages needs a comma list like htop,curl}; shift 2;;
+    --timezone) opt_timezone=${2:?--timezone needs a zone like Europe/London}; shift 2;;
+    --keymap) opt_keymap=${2:?--keymap needs a map like gb or us}; shift 2;;
+    --locale) opt_locale=${2:?--locale needs a locale like en_GB.UTF-8}; shift 2;;
+    --domain) opt_domain=${2:?--domain needs a DNS domain like lan}; shift 2;;
+    --swap) opt_swap=${2:?--swap needs a size like 512M or 2G, or none}; shift 2;;
+    --filesystem) opt_filesystem=${2:?--filesystem needs ext4, xfs or btrfs}; shift 2;;
     --install) install=1; shift;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
 case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--install]" >&2; exit 1;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -208,6 +224,57 @@ fi
 if { [ "$os" = netbsd ] || [ "$os" = openbsd ]; } && [ -z "$mac" ]; then
   echo "$os needs --mac aa:bb:cc:dd:ee:ff (its dnsmasq serves DHCP only to the target)" >&2; exit 1
 fi
+# --packages/--timezone/--keymap/--locale/--domain/--swap/--filesystem.
+if [ -n "$extra_packages" ]; then
+  echo "$extra_packages" | grep -qE '^[a-z0-9][a-z0-9+._-]*(,[a-z0-9][a-z0-9+._-]*)*$' \
+    || { echo "--packages must be a comma list of package names like htop,curl (got: $extra_packages)" >&2; exit 1; }
+fi
+if [ -n "$opt_timezone" ]; then
+  echo "$opt_timezone" | grep -qE '^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$' \
+    || { echo "--timezone must be a zoneinfo name like Europe/London (got: $opt_timezone)" >&2; exit 1; }
+  if [ -d /usr/share/zoneinfo ] && [ ! -f "/usr/share/zoneinfo/$opt_timezone" ]; then
+    echo "--timezone: no such zone in /usr/share/zoneinfo: $opt_timezone" >&2; exit 1
+  fi
+fi
+if [ -n "$opt_keymap" ]; then
+  echo "$opt_keymap" | grep -qE '^[a-z]{2,3}(-[a-z]+)?$' \
+    || { echo "--keymap must look like gb, us or de-nodeadkeys (got: $opt_keymap)" >&2; exit 1; }
+fi
+if [ -n "$opt_locale" ]; then
+  echo "$opt_locale" | grep -qE '^[a-z]{2,3}_[A-Z]{2}(\.[A-Za-z0-9-]+)?(@[a-z]+)?$' \
+    || { echo "--locale must look like en_GB.UTF-8 (got: $opt_locale)" >&2; exit 1; }
+fi
+if [ -n "$opt_domain" ]; then
+  echo "$opt_domain" | grep -qE '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$' \
+    || { echo "--domain must be a DNS domain like lan or home.example (got: $opt_domain)" >&2; exit 1; }
+fi
+# --swap normalized for setups: empty=default scaled, none, or MiB integer.
+swap_size=
+if [ -n "$opt_swap" ]; then
+  case "$opt_swap" in
+    none|0) swap_size=none ;;
+    *[0-9]M) swap_size=${opt_swap%M} ;;
+    *[0-9]G) swap_size=$(( ${opt_swap%G} * 1024 )) ;;
+    *) echo "--swap must be a size like 512M or 2G, or none (got: $opt_swap)" >&2; exit 1 ;;
+  esac
+  if [ "$swap_size" != none ]; then
+    case "$swap_size" in *[!0-9]*|'') echo "--swap must be a size like 512M or 2G, or none (got: $opt_swap)" >&2; exit 1;; esac
+    { [ "$swap_size" -ge 64 ] && [ "$swap_size" -le 1048576 ]; } \
+      || { echo "--swap size out of range (64M to 1T): $opt_swap" >&2; exit 1; }
+  fi
+fi
+if [ -n "$opt_filesystem" ]; then
+  case "$opt_filesystem" in ext4|xfs|btrfs) ;;
+    *) echo "--filesystem must be ext4, xfs or btrfs (got: $opt_filesystem)" >&2; exit 1;; esac
+  case "$os" in
+    netbsd) echo "--filesystem: NetBSD root is FFS only; --filesystem $opt_filesystem not supported" >&2; exit 1;;
+    openbsd) echo "--filesystem: OpenBSD root is FFS/UFS only; --filesystem $opt_filesystem not supported" >&2; exit 1;;
+    alpine) [ "$opt_filesystem" = ext4 ] || { echo "--filesystem: Alpine setup-disk sys install is ext4 only; --filesystem $opt_filesystem not supported" >&2; exit 1; } ;;
+    ubuntu) [ "$opt_filesystem" = ext4 ] || { echo "--filesystem: Ubuntu autoinstall direct layout is ext4 only; --filesystem $opt_filesystem not supported" >&2; exit 1; } ;;
+    rocky|centos) [ "$opt_filesystem" != btrfs ] || { echo "--filesystem: $os (RHEL-family anaconda) has no btrfs support; use ext4 or xfs" >&2; exit 1; } ;;
+    alma) if [ "$opt_filesystem" = btrfs ]; then case "$release" in 10*) ;; *) echo "--filesystem: AlmaLinux $release has no btrfs support (re-added in 10); use ext4 or xfs" >&2; exit 1;; esac; fi ;;
+  esac
+fi
 [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 # Server address/interface: flags > env > auto-detect from default route.
 iface=${iface:-${PXE_INTERFACE:-$(ip -4 route show default | awk '{print $5; exit}')}}
@@ -279,7 +346,8 @@ echo "==> Setting up $os/$arch release $release PXE server (install=$install, us
 if ! ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME=$hostname PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
   PXE_PREFIXLEN=$pxe_prefixlen PXE_NETMASK=$pxe_netmask PXE_SUBNET=$pxe_subnet TARGET_DISK=$target_disk \
   ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 FIRMWARE=$firmware \
-  PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth TARGET_IP_STATIC=$target_ip_static TARGET_PREFIXLEN=$target_prefixlen TARGET_NETMASK=$target_netmask "./$os/setup-server.sh"; then
+  PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth TARGET_IP_STATIC=$target_ip_static TARGET_PREFIXLEN=$target_prefixlen TARGET_NETMASK=$target_netmask \
+  EXTRA_PACKAGES=$extra_packages TIMEZONE=$opt_timezone KEYMAP=$opt_keymap LOCALE=$opt_locale DOMAIN=$opt_domain SWAP_SIZE=$swap_size FILESYSTEM=$opt_filesystem "./$os/setup-server.sh"; then
   restore_snapshot
   echo "switch to $os failed; previous PXE state restored" >&2
   exit 1
@@ -292,6 +360,9 @@ for pat in '/etc/dnsmasq.d/*.bak.*' '/etc/nginx/sites-available/*.bak.*' '/etc/n
 done
 echo
 echo "PXE server now serves: $os/$arch release $release, user=$admin_user${target_ip_static:+, static IP $target_ip_static/$target_prefixlen}${ssh_pubkey:+, ssh key installed} (probe=$([ $install = 1 ] && echo no || echo yes))"
+if [ $install = 1 ]; then
+  echo "Install armed: PXE stays serving after install; switch back to probe (or another OS) when done."
+fi
 case "$os" in
   netbsd) echo "Target: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd <iface>; ftp http://$server_ip:8080/i.sh; sh i.sh";;
   alpine) echo "Target: PXE -> iPXE menu auto-starts Alpine $release/$arch installer after 10s.";;
@@ -303,7 +374,7 @@ case "$os" in
   alma) echo "Target: PXE -> iPXE -> AlmaLinux $release Anaconda (2GB+ RAM, packages from Alma mirrors).";;
   centos) echo "Target: PXE -> iPXE -> CentOS Stream $release Anaconda (2GB+ RAM, packages from CentOS Stream mirror).";;
   proxmox) echo "Target: PXE -> iPXE -> Proxmox VE $release installer (needs 4GB+ RAM; root password = the one you gave).";;
-  openbsd) echo "Target: PXE (BIOS) -> pxeboot -> bsd.rd; autoinstall only with --install. Switch back to probe after install.";;
+  openbsd) echo "Target: PXE (BIOS) -> pxeboot -> bsd.rd; autoinstall only with --install.";;
   nixos) echo "Target: PXE -> iPXE -> NixOS $release live env; then: curl http://$server_ip:8080/install.sh | sudo bash (installs only with --install).";;
 esac
 echo "Watch: journalctl -u dnsmasq -f"

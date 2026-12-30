@@ -11,6 +11,8 @@ __GRUB_CONFIG__
   };
 
   networking.hostName = "__HOSTNAME__";
+  # Search domain from pxe-os-switch --domain (default lan).
+__DOMAIN_ONLY__  networking.domain = "__DOMAIN__";
 __DHCP_ONLY__  # DHCP IPv4 + IPv6 autoconfig via dhcpcd (NixOS default backend).
 __DHCP_ONLY__  networking.useDHCP = true;
 __DHCP_ONLY__  networking.dhcpcd.enable = true;
@@ -33,8 +35,13 @@ __STATIC_ONLY__    };
 __STATIC_ONLY__  };
 
   time.timeZone = "__TIMEZONE__";
-  i18n.defaultLocale = "en_GB.UTF-8";
-  console.keyMap = "uk";
+  i18n.defaultLocale = "__LOCALE__";
+  console.keyMap = "__KEYMAP__";
+
+  # Extra packages from pxe-os-switch --packages are nixpkgs
+  # attribute names (e.g. htop, ripgrep, python3Packages.requests),
+  # not apt/pacman/apk names; a wrong name fails nixos-install.
+__EXTRAS_ONLY__  environment.systemPackages = with pkgs; [ __EXTRA_PACKAGES__ ];
 
   users.users.__ADMIN_USER__ = {
     isNormalUser = true;
@@ -51,8 +58,13 @@ __STATIC_ONLY__  };
     settings.PasswordAuthentication = __SSH_ALLOW_PW__;
   };
 
-  # Size (MiB) filled in by install.sh: min(2 GiB, disk/8), or no
-  # swapDevices at all on disks under 4 GiB.
+  # Size (MiB) filled in by install.sh: --swap MiB/none if given,
+  # else scaled min(2 GiB, disk/8), or no swapDevices at all on
+  # disks under 4 GiB. On a btrfs root NixOS creates this swapfile
+  # with the NOCOW/uncompressed attributes btrfs requires itself;
+  # do not replace it with a plain fallocate file, keep it out of
+  # root-subvolume snapshots, and note hibernation resume offset
+  # is not configured by this kit.
   swapDevices = [ { device = "/swapfile"; size = __SWAP_MIB__; } ];
 
   # Do not change after install; see configuration.nix(5).

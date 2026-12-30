@@ -131,11 +131,10 @@ default user and no baked-in password or hash. Prefer the
 `PXE_PASSWORD` environment variable over `--password`, which lands in
 your shell history and the process list.
 
-After installing, switch back to probe mode (re-run without
-`--install`) or take PXE out of the target's boot order, so a
-PXE-first machine doesn't reinstall itself. Alpine/Arch/NixOS also
-keep a done-marker per MAC on the server that boots the local disk
-instead; delete it to reinstall.
+After installing, switch back to probe (re-run without `--install`)
+so a PXE-first target does not reinstall itself. Alpine/Arch/NixOS
+also keep a done-marker per MAC that boots the local disk instead;
+delete it to reinstall.
 
 ## Setup variables
 
@@ -157,6 +156,13 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 | `--gateway A.B.C.D` | IPv4 | detected default route | Gateway/DNS for static `--ip` installs |
 | `--ssh-key FILE` | public key file | none | Key installed in admin user's `~/.ssh/authorized_keys` |
 | `--ssh-password-auth` | `yes` \| `no` | `yes` | `no` = key-only SSH login (requires `--ssh-key`) |
+| `--packages a,b` | comma list | none | Extra packages on top of minimal (names are per-OS: apt/dnf/apk/pacman/nixpkgs/pkgsrc/OpenBSD) |
+| `--timezone ZONE` | zoneinfo name | `Europe/London` | Installed system timezone |
+| `--keymap MAP` | `gb` `us` `de` ... | `gb` | Console keyboard map (`gb` maps to `uk` on Arch/NixOS/NetBSD/OpenBSD, `en-gb` on Proxmox) |
+| `--locale LOC` | `en_GB.UTF-8` style | `en_GB.UTF-8` | Installed system locale (Alpine/NetBSD/OpenBSD: `LANG` only, limited) |
+| `--domain NAME` | DNS domain | `lan` | DNS search domain / FQDN suffix (Proxmox FQDN, kickstart hostname FQDN) |
+| `--swap SIZE\|none` | `512M` `2G` `none` | scaled to disk/RAM | Swap size override; `none`/`0` = no swap |
+| `--filesystem FS` | `ext4` \| `xfs` \| `btrfs` | per OS (ext4) | Root filesystem. NetBSD/OpenBSD FFS/UFS only, Alpine/Ubuntu ext4 only, no btrfs on Rocky/CentOS/Alma<10 — refused there |
 | `--disk NAME` | `sda` `nvme0n1` `vda` (NetBSD/OpenBSD: `wd0` `sd0`) | per OS (see below) | Disk to erase/install to. Kickstart OSes erase **all** disks unless `--disk` restricts them |
 | `--mac AA:BB:CC:DD:EE:FF` | MAC address | none | Target MAC. Required for NetBSD/OpenBSD (their dnsmasq serves DHCP only to that machine); ignored by other OSes |
 | `--server-ip A.B.C.D` | IPv4 | auto-detected | PXE server address (override detection, e.g. on a Pi) |
@@ -164,6 +170,18 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 | `PXE_IP` / `PXE_INTERFACE` (env) | IPv4 / interface | auto-detected | Env equivalents of `--server-ip` / `--interface` |
 
 \* Password is required one way or the other: `--password` or `PXE_PASSWORD`.
+
+Notes on the install options: `--packages` names are per-OS
+(apt/dnf/apk/pacman/nixpkgs attr/pkgsrc/OpenBSD); NetBSD/OpenBSD/
+Alpine/Proxmox install them non-fatally (warning only), the rest fail
+the install on a bad name. `--domain` only changes search/FQDN when
+given (default `lan` where it already applied). `--swap` is exact
+MiB where the installer allows (Debian partman rounds to alignment;
+Proxmox `lvm.swapsize` GiB float, btrfs via first-boot swapfile;
+OpenBSD via a served autopartitioning template that replaces the
+builtin layout; kickstarts via `--noswap` + %post swapfile).
+`--filesystem btrfs` swapfiles use `btrfs filesystem mkswapfile`.
+Alpine/NetBSD/OpenBSD locale is a `LANG` export only.
 
 Disk defaults without `--disk`: Debian/Alpine `sda`, Ubuntu subiquity's
 default disk, Arch/NixOS first non-removable disk, NetBSD autodetect
@@ -225,13 +243,20 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh fedora --user alice --disk vda --instal
 sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch amd64 \
   --ssh-key ~/.ssh/id_ed25519.pub --hostname myhost --firmware uefi --install
 
+# Extra packages, timezone/keymap/locale/domain, swap, filesystem
+sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch amd64 \
+  --packages htop,curl --timezone America/New_York --keymap us \
+  --locale en_US.UTF-8 --domain home.example --swap 2G --filesystem xfs --install
+sudo PXE_PASSWORD='yourpass' ./switch.sh arch --user alice --packages htop,git --swap none --filesystem btrfs --install
+
 # Static IPv4 (default /24; gateway/DNS auto-detected, --gateway to override)
 sudo PXE_PASSWORD='yourpass' ./switch.sh alpine --user alice --ip 192.168.1.50 --install
 sudo PXE_PASSWORD='yourpass' ./switch.sh arch --user alice --ip 192.168.1.50/24 --install
 ```
 
 After installing, find the target in your router's DHCP leases and
-`ssh alice@<target-ip>`.
+`ssh alice@<target-ip>`. PXE stays serving until you switch back to
+probe, so do that once the install is done.
 
 ## How it works
 
@@ -253,6 +278,9 @@ After installing, find the target in your router's DHCP leases and
 4. In probe mode the answers tell the installer to stop short of
    touching the disk. With `--install`, the same boot partitions,
    installs, and reboots into the new system.
+5. PXE keeps serving after the install. Switch back to probe
+   (re-run without `--install`) once done, or a PXE-first target
+   reinstalls itself (Alpine/Arch/NixOS done-markers excepted).
 
 `--firmware bios|uefi` forces the mode: it restricts the PXE chainload
 to that firmware and picks the matching GRUB and partition scheme.
@@ -284,7 +312,9 @@ the target in the mode you want and leave `auto`.
 - **Hostname and timezone.** OS name by default (`--hostname` to
   override; NetBSD defaults to none and takes it from DHCP; Proxmox
   gets `<name>.lan`), Europe/London timezone, GB keymap/locale where
-  the installer supports it.
+  the installer supports it. All overridable: `--hostname`,
+  `--domain`, `--timezone`, `--keymap`, `--locale`; plus
+  `--packages`, `--swap`, `--filesystem` (see Setup variables).
 
 ## UEFI VMs
 
@@ -327,8 +357,7 @@ by the distro's shim.
   release `SHA256SUMS`).
 - **Probe before install.** `--install` arms an unattended disk erase
   for whatever PXE-boots next (any machine, for the proxyDHCP OSes).
-  Arm it only when the intended target is about to boot, and switch
-  back to probe afterwards.
+  Arm it only when the intended target is about to boot.
 
 ## Per-OS notes
 
@@ -355,7 +384,8 @@ by the distro's shim.
   writes its DHCP lease out as static management config on `vmbr0`
   instead of running DHCP, so reserve the address on your router.
   Static `--ip` mode is IPv4-only on the host. ISO prep needs amd64
-  (see Requirements). Switch back to probe after installing.
+  (see Requirements). Keep PXE after the disk in the boot order, or
+  switch back to probe before the installed system first boots.
 - **NixOS** — there is no official netboot tarball, so the kit uses
   the nix-community netboot images (the same ones netboot.xyz uses).
   The live environment has no auto-run hook: after PXE boot, run the
@@ -390,10 +420,11 @@ for the install; the installed system's shim handles Secure Boot
 afterwards where the distro ships one.
 
 **Machine reinstalls itself.** `--install` is still armed and the
-target is PXE-first. Re-run the switch without `--install` (probe), or
-remove PXE from the boot order. Alpine/Arch/NixOS done-markers already
-boot the local disk for known MACs; delete
-`/srv/<os>-pxe/www/done/<mac>` on the server to reinstall those.
+target is PXE-first. Re-run the switch without `--install` (probe),
+or remove PXE from the boot order.
+Alpine/Arch/NixOS done-markers already boot the local disk for known
+MACs; delete `/srv/<os>-pxe/www/done/<mac>` on the server to
+reinstall those.
 
 **Wrong server IP/interface detected.** Multi-homed servers and VPN
 default routes can fool auto-detection. Check the line the switch

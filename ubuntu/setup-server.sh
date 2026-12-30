@@ -16,6 +16,8 @@ ADMIN_USER_ENV=${ADMIN_USER:-}
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
 PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
 TARGET_DISK_ENV=${TARGET_DISK:-}
+EXTRA_PACKAGES_ENV=${EXTRA_PACKAGES:-}; TIMEZONE_ENV=${TIMEZONE:-}; KEYMAP_ENV=${KEYMAP:-}
+LOCALE_ENV=${LOCALE:-}; DOMAIN_ENV=${DOMAIN:-}; SWAP_SIZE_ENV=${SWAP_SIZE:-}; FILESYSTEM_ENV=${FILESYSTEM:-}
 . "$script_dir/config.env"
 # Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
@@ -111,6 +113,61 @@ case "${FIRMWARE:-auto}" in
     *) die "FIRMWARE must be auto, bios or uefi" ;;
 esac
 
+# --- switch.sh options (env; empty/absent = current defaults, so a
+# standalone run renders exactly as before). Env wins over config.env
+# (TIMEZONE); the rest have no config.env entry. Validated here too
+# because these setups may run standalone.
+EXTRA_PACKAGES=$EXTRA_PACKAGES_ENV
+KEYMAP=${KEYMAP_ENV:-gb}
+LOCALE=${LOCALE_ENV:-en_GB.UTF-8}
+DOMAIN=${DOMAIN_ENV:-lan}
+SWAP_SIZE=$SWAP_SIZE_ENV
+FILESYSTEM=$FILESYSTEM_ENV
+TIMEZONE=${TIMEZONE_ENV:-${TIMEZONE:-Europe/London}}
+case "$LOCALE" in *[!A-Za-z0-9_.@-]*|.*|*..*|'') die "LOCALE must look like en_GB.UTF-8 (got: $LOCALE)" ;; esac
+case "$KEYMAP" in *[!a-z0-9_-]*|'') die "KEYMAP must be an xkb layout like gb or us (got: $KEYMAP)" ;; esac
+case "$DOMAIN" in *[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-|*.-*|*-.*|'') die "DOMAIN must be a DNS domain like lan or home.arpa (got: $DOMAIN)" ;; esac
+case "$TIMEZONE" in *[!A-Za-z0-9_+/-]*|/*|*/|*//*|*..*|'') die "TIMEZONE must be a tzdata name like Europe/London (got: $TIMEZONE)" ;; esac
+case "$FILESYSTEM" in ''|ext4|xfs|btrfs) ;; *) die "FILESYSTEM must be ext4, xfs or btrfs (got: $FILESYSTEM)" ;; esac
+case "$SWAP_SIZE" in
+    ''|none) ;;
+    *[!0-9]*) die "SWAP_SIZE must be empty, none, or a size in MiB (got: $SWAP_SIZE)" ;;
+    *) { [ "$SWAP_SIZE" -ge 1 ] && [ "$SWAP_SIZE" -le 1048576 ]; } || die "SWAP_SIZE must be 1-1048576 MiB or none (got: $SWAP_SIZE)" ;;
+esac
+case "$EXTRA_PACKAGES" in ,*|*,|*,,*) die "EXTRA_PACKAGES must be a comma-separated package list with no empty entries" ;; esac
+EXTRA_PACKAGES_SPACE=
+_rest=$EXTRA_PACKAGES
+while [ -n "$_rest" ]; do
+    case "$_rest" in *,*) _pkg=${_rest%%,*}; _rest=${_rest#*,} ;; *) _pkg=$_rest; _rest= ;; esac
+    case "$_pkg" in ''|*[!a-z0-9+.-]*|[!a-z0-9]*) die "EXTRA_PACKAGES: bad package name '$_pkg' (comma-separated, no spaces)" ;; esac
+    EXTRA_PACKAGES_SPACE="$EXTRA_PACKAGES_SPACE $_pkg"
+done
+unset _rest _pkg
+# Filesystem: the direct layout is ext4. xfs/btrfs would need a custom
+# curtin storage config, which cannot branch on boot firmware (ESP vs
+# bios_grub) the way the guided layout does, and the btrfs layout is
+# not in Ubuntu 24.04's subiquity; refuse rather than guess.
+case "$FILESYSTEM" in
+    ''|ext4) ;;
+    *) die "FILESYSTEM=$FILESYSTEM not supported for ubuntu (direct layout is ext4; xfs/btrfs need a custom storage config that cannot follow boot firmware) - use ext4 or leave unset" ;;
+esac
+# Swap: curtin swapfile size via storage.swap (M = MiB); none = 0.
+SWAP_SIZE_VALUE=
+case "$SWAP_SIZE" in
+    '') ;;
+    none) SWAP_SIZE_VALUE=0 ;;
+    *) SWAP_SIZE_VALUE="${SWAP_SIZE}M" ;;
+esac
+# Extra packages as YAML list items (literal \n for GNU sed; package
+# names are validated above, so no sed-special characters can occur).
+EXTRA_PACKAGES_YAML=
+_rest=$EXTRA_PACKAGES
+while [ -n "$_rest" ]; do
+    case "$_rest" in *,*) _pkg=${_rest%%,*}; _rest=${_rest#*,} ;; *) _pkg=$_rest; _rest= ;; esac
+    EXTRA_PACKAGES_YAML="${EXTRA_PACKAGES_YAML:+$EXTRA_PACKAGES_YAML\\n}    - $_pkg"
+done
+unset _rest _pkg
+
 [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ./setup-server.sh"
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
 case "$ARCH" in
@@ -170,6 +227,7 @@ chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
 
 if [ "$ALLOW_INSTALL" = 1 ]; then AUTOINSTALL=autoinstall; else AUTOINSTALL=""; fi
 
+
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 # Hash-bearing served files: nginx-only read (0640 root:NGINX_USER),
 # docroot 0750 root:NGINX_USER (leaf only; parents stay traversable).
@@ -205,9 +263,17 @@ render() {
         -e "s|__SSH_PUBKEY__|$(sed_escape "$SSH_PUBKEY")|g" \
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
+        -e "s|__LOCALE__|$(sed_escape "$LOCALE")|g" \
+        -e "s|__KEYMAP__|$(sed_escape "$KEYMAP")|g" \
+        -e "s|__DOMAIN__|$(sed_escape "$DOMAIN")|g" \
+        -e "s|__SWAP_SIZE_VALUE__|$(sed_escape "$SWAP_SIZE_VALUE")|g" \
+        -e "s|__EXTRA_PACKAGES_YAML__|$EXTRA_PACKAGES_YAML|g" \
         "$1" | { if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi; } \
-             | { if [ -n "$TARGET_IP_STATIC" ]; then sed 's| *__STATIC_LINE__||g'; else sed '/__STATIC_LINE__/d'; fi; } \
-             | { if [ -n "$TARGET_DISK" ]; then sed 's| *__DISK_LINE__||g'; else sed '/__DISK_LINE__/d'; fi; } > "$2"
+             | { if [ -n "$TARGET_IP_STATIC" ]; then sed -e 's| *__STATIC_LINE__||g' -e '/__DHCP_LINE__/d'; else sed -e 's| *__DHCP_LINE__||g' -e '/__STATIC_LINE__/d'; fi; } \
+             | { if [ -n "$DOMAIN_ENV" ]; then sed 's| *__DOMAIN_LINE__||g'; else sed '/__DOMAIN_LINE__/d'; fi; } \
+             | { if [ -n "$TARGET_DISK" ]; then sed 's| *__DISK_LINE__||g'; else sed '/__DISK_LINE__/d'; fi; } \
+             | { if [ -n "$SWAP_SIZE" ]; then sed 's| *__SWAP_LINE__||g'; else sed '/__SWAP_LINE__/d'; fi; } \
+             | { if [ -n "$EXTRA_PACKAGES" ]; then sed 's| *__EXTRA_PACKAGES_LINE__||g'; else sed '/__EXTRA_PACKAGES_LINE__/d'; fi; } > "$2"
 }
 
 log "Rendering configs, iPXE script and cloud-init data"

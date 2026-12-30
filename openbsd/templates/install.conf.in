@@ -1,4 +1,4 @@
-System hostname = __HOSTNAME__
+System hostname = __FQDN__
 IPv4 address = __IPV4_ANSWER__
 Netmask = __TARGET_NETMASK__ __STATIC_LINE__
 IPv6 address = autoconf
@@ -13,6 +13,8 @@ Public ssh key for user = __SSH_PUBKEY__ __SSH_KEY_LINE__
 What timezone are you in = __TIMEZONE__
 Which disk is the root disk = __TARGET_DISK__
 Use (W)hole disk MBR, whole disk (G)PT, (O)penBSD area or (E)dit = W
+Use (A)uto layout, (E)dit auto layout, or create (C)ustom layout = auto __SWAP_LINE__
+URL to autopartitioning template for disklabel = http://__PXE_IP__/disklabel.template __SWAP_LINE__
 Location of sets = http
 HTTP Server = __PXE_IP__
 Server directory = pub/OpenBSD/__OPENBSD_VERSION__/__OPENBSD_ARCH__

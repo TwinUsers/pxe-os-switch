@@ -4,6 +4,11 @@
 set -u
 user="__ADMIN_USER__"
 hash='__ADMIN_PASSWORD_HASH__'
+# Install options from switch.sh (defaults en_GB.UTF-8 / no extras;
+# btrfs_swap_mib only set for --filesystem btrfs with --swap MiB).
+locale="__LOCALE__"
+extra_packages="__EXTRA_PACKAGES__"
+btrfs_swap_mib="__BTRFS_SWAP_MIB__"
 id "$user" >/dev/null 2>&1 || useradd -m -s /bin/bash "$user"
 usermod -p "$hash" "$user"
 if ! command -v sudo >/dev/null 2>&1; then
@@ -20,5 +25,44 @@ if [ '__SSH_PASSWORD_AUTH__' = no ]; then
     mkdir -p /etc/ssh/sshd_config.d
     printf 'PasswordAuthentication no\nPubkeyAuthentication yes\n' > /etc/ssh/sshd_config.d/10-pxe-ssh.conf
     systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+fi
+# Locale from --locale: generate it and make it LANG. Non-fatal:
+# a bad locale must not fail first boot (PVE default stays).
+if [ -n "$locale" ] && command -v locale-gen >/dev/null 2>&1; then
+    locale-gen "$locale" >/dev/null 2>&1 || \
+        echo "WARNING: locale-gen $locale failed; keeping existing locale" >&2
+    if command -v update-locale >/dev/null 2>&1; then
+        update-locale "LANG=$locale" || \
+            echo "WARNING: update-locale LANG=$locale failed" >&2
+    fi
+else
+    echo "WARNING: locale-gen not found; locale $locale not generated" >&2
+fi
+# Extra packages from --packages (space-separated apt names).
+# Non-fatal for the same reason; needs network + working apt repos.
+if [ -n "$extra_packages" ]; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq || \
+        echo "WARNING: apt-get update failed; extra packages may not install" >&2
+    # Intentional word splitting: extra_packages is a package list.
+    # shellcheck disable=SC2086
+    apt-get install -y -qq $extra_packages || \
+        echo "WARNING: extra package installation failed ($extra_packages); base install is still usable" >&2
+fi
+# btrfs swap: answer.toml has no swapsize key for btrfs and the
+# installer creates no swap, so --swap MiB is honoured here with a
+# swapfile (mkswapfile sets the NOCOW/uncompressed attributes btrfs
+# requires; fallocate+mkswap would be refused). Non-fatal warning
+# on failure; fstab entry makes it survive reboot.
+if [ -n "$btrfs_swap_mib" ] && [ ! -e /swapfile ]; then
+    if btrfs filesystem mkswapfile --size "${btrfs_swap_mib}M" /swapfile; then
+        chmod 600 /swapfile
+        grep -q '^/swapfile ' /etc/fstab 2>/dev/null || \
+            printf '%s\n' '/swapfile none swap defaults 0 0' >> /etc/fstab
+        swapon /swapfile || \
+            echo "WARNING: swapon /swapfile failed; fstab entry left for next boot" >&2
+    else
+        echo "WARNING: btrfs mkswapfile failed; no swap created" >&2
+    fi
 fi
 exit 0

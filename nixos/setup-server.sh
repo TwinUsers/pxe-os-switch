@@ -18,6 +18,12 @@
 #     switch.sh --ip): static IPv4 in configuration.nix via
 #     systemd-networkd (match Name = "e*"); empty = DHCP via dhcpcd.
 #     IPv6 RA + DHCPv6 kept either way.
+#   Install options (switch.sh, all optional, empty = default):
+#     EXTRA_PACKAGES comma list of nixpkgs attr names ->
+#     environment.systemPackages; TIMEZONE (config.env default);
+#     KEYMAP (gb; console.keyMap uk); LOCALE (en_GB.UTF-8);
+#     DOMAIN (lan; networking.domain); SWAP_SIZE (empty = scaled,
+#     none, or MiB); FILESYSTEM (ext4 default, xfs or btrfs root).
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ARCH=${ARCH:-amd64}
@@ -28,6 +34,10 @@ ADMIN_USER_ENV=${ADMIN_USER:-}
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
 PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}
 TARGET_DISK_ENV=${TARGET_DISK:-}; ALLOW_INSTALL_ENV=$ALLOW_INSTALL
+# Install options: capture before config.env (it sets TIMEZONE).
+EXTRA_PACKAGES_ENV=${EXTRA_PACKAGES:-}; TIMEZONE_ENV=${TIMEZONE:-}
+KEYMAP_ENV=${KEYMAP:-}; LOCALE_ENV=${LOCALE:-}; DOMAIN_ENV=${DOMAIN:-}
+SWAP_SIZE_ENV=${SWAP_SIZE:-}; FILESYSTEM_ENV=${FILESYSTEM:-}
 . "$script_dir/config.env"
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
@@ -113,6 +123,40 @@ secure_served() { for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_
 # Keep only the newest 3 timestamped backups of a config file.
 prune_baks() { ls -t "$1".bak.* 2>/dev/null | tail -n +4 | while IFS= read -r old; do rm -f "$old"; done || true; }
 
+# Install options (env from switch.sh; empty/absent = defaults, so an
+# all-empty run renders as before apart from networking.domain = lan).
+# EXTRA_PACKAGES items are nixpkgs attribute names (htop,
+# python3Packages.requests), validated so they can go straight into
+# the systemPackages list in configuration.nix.
+EXTRA_PACKAGES=${EXTRA_PACKAGES_ENV//[[:space:]]/}
+if [ -n "$EXTRA_PACKAGES" ]; then
+    case ",$EXTRA_PACKAGES," in *,,*) die "EXTRA_PACKAGES has an empty item: $EXTRA_PACKAGES_ENV" ;; esac
+    IFS=, read -ra _pkgs <<<"$EXTRA_PACKAGES"
+    for _p in "${_pkgs[@]}"; do
+        case "$_p" in [!A-Za-z_]*|*[!A-Za-z0-9._+-]*) die "bad nixpkgs attr name in EXTRA_PACKAGES: $_p" ;; esac
+    done
+    unset _pkgs _p
+fi
+EXTRA_PACKAGES_SPACE=${EXTRA_PACKAGES//,/ }
+TIMEZONE=${TIMEZONE_ENV:-${TIMEZONE:-Europe/London}}
+case "$TIMEZONE" in *[!A-Za-z0-9/_+-]*) die "bad TIMEZONE: $TIMEZONE" ;; esac
+KEYMAP=$(printf '%s' "${KEYMAP_ENV:-gb}" | tr '[:upper:]' '[:lower:]')
+case "$KEYMAP" in *[!a-z0-9_-]*|'') die "bad KEYMAP: $KEYMAP_ENV" ;; esac
+# console.keyMap (kbd) names: gb is uk there; others pass through raw.
+case "$KEYMAP" in gb|uk) KEYMAP_CONSOLE=uk ;; *) KEYMAP_CONSOLE=$KEYMAP ;; esac
+LOCALE=${LOCALE_ENV:-en_GB.UTF-8}
+case "$LOCALE" in *[!A-Za-z0-9_@.-]*|'') die "bad LOCALE: $LOCALE" ;; esac
+DOMAIN=$(printf '%s' "$DOMAIN_ENV" | tr '[:upper:]' '[:lower:]')
+case "$DOMAIN" in ''|*[!a-z0-9.-]*|.*|*.|-*|*-|*..*) [ -z "$DOMAIN" ] || die "bad DOMAIN: $DOMAIN_ENV" ;; esac
+SWAP_SIZE=$SWAP_SIZE_ENV
+case "$SWAP_SIZE" in
+    ''|none) ;;
+    *[!0-9]*) die "SWAP_SIZE must be empty, none or MiB integer (got: $SWAP_SIZE)" ;;
+    *) SWAP_SIZE=$((10#$SWAP_SIZE)); [ "$SWAP_SIZE" -eq 0 ] && SWAP_SIZE=none ;;
+esac
+FILESYSTEM=${FILESYSTEM_ENV:-ext4}
+case "$FILESYSTEM" in ext4|xfs|btrfs) ;; *) die "FILESYSTEM must be ext4, xfs or btrfs (got: $FILESYSTEM)" ;; esac
+echo "Options: timezone=$TIMEZONE locale=$LOCALE keymap=$KEYMAP domain=$DOMAIN filesystem=$FILESYSTEM swap=${SWAP_SIZE:-scaled} extra=${EXTRA_PACKAGES:-none}"
 
 # --ip static IPv4 (env from switch.sh); empty = DHCP as before.
 # TARGET_NETMASK is part of the contract but unused here (CIDR form).
@@ -221,9 +265,11 @@ INIT_PATH=$(grep -oE 'init=/nix/store/[^ ]+/init' "$CACHE_ROOT/$RELEASE-netboot-
 KERNEL_ARGS="$INIT_PATH initrd=initrd nohibernate root=fstab loglevel=4 lsm=landlock,yama,bpf"
 [ "$ALLOW_INSTALL" = 1 ] && KERNEL_ARGS="$KERNEL_ARGS pxe_install=1"
 
+
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 # Templates may tag lines __STATIC_ONLY__ / __DHCP_ONLY__ (networking
-# block in configuration.nix.in); render keeps one set, drops the other.
+# block in configuration.nix.in) and __EXTRAS_ONLY__ (systemPackages,
+# kept only when EXTRA_PACKAGES is non-empty); render keeps/drops them.
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
@@ -252,9 +298,19 @@ render() {
         -e "s|__TARGET_NETMASK__|$(sed_escape "$TARGET_NETMASK")|g" \
         -e "s|__GATEWAY_IP__|$(sed_escape "$GATEWAY_IP")|g" \
         -e "s|__DNS_IP__|$(sed_escape "$DNS_IP")|g" \
+        -e "s|__EXTRA_PACKAGES__|$(sed_escape "$EXTRA_PACKAGES_SPACE")|g" \
+        -e "s|__KEYMAP__|$(sed_escape "$KEYMAP_CONSOLE")|g" \
+        -e "s|__LOCALE__|$(sed_escape "$LOCALE")|g" \
+        -e "s|__DOMAIN__|$(sed_escape "$DOMAIN")|g" \
+        -e "s|__SWAP_SIZE__|$(sed_escape "$SWAP_SIZE")|g" \
+        -e "s|__FILESYSTEM__|$(sed_escape "$FILESYSTEM")|g" \
         "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi \
              | if [ -n "$TARGET_IP_STATIC" ]; then sed -e '/__DHCP_ONLY__/d' -e 's|__STATIC_ONLY__||g'; \
-               else sed -e '/__STATIC_ONLY__/d' -e 's|__DHCP_ONLY__||g'; fi > "$2"
+               else sed -e '/__STATIC_ONLY__/d' -e 's|__DHCP_ONLY__||g'; fi \
+             | if [ -n "$EXTRA_PACKAGES" ]; then sed 's|__EXTRAS_ONLY__||g'; \
+               else sed '/__EXTRAS_ONLY__/d'; fi \
+             | if [ -n "$DOMAIN" ]; then sed 's|__DOMAIN_ONLY__||g'; \
+               else sed '/__DOMAIN_ONLY__/d'; fi > "$2"
 }
 
 log "Rendering boot script, install script, configuration.nix and configs"

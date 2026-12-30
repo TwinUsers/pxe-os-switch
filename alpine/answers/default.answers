@@ -9,6 +9,7 @@ ALLOW_GENERIC_INSTALL=0
 AUTO_INTERFACE=0
 TARGET_DISK=/dev/sda
 
+# Keymap: set by pxe-os-switch --keymap (default gb, both fields).
 KEYMAPOPTS="gb gb"
 HOSTNAMEOPTS="alpine"
 # mdev is far lighter than udev on a 512 MB machine.
@@ -29,6 +30,7 @@ iface eth0 inet dhcp
 iface eth0 inet6 auto
 "
 
+# Timezone: set by pxe-os-switch --timezone (default Europe/London).
 TIMEZONEOPTS="-z Europe/London"
 PROXYOPTS=none
 
@@ -54,6 +56,8 @@ export DISKLABEL=dos
 # by the overlay script (2x RAM, clamped 512-2048 MB and to a quarter
 # of the disk; 1 GB at 512 MB RAM) and exported as SWAP_SIZE before
 # setup-alpine runs; this is only the fallback if it did not.
+# pxe-os-switch --swap MiB/none instead makes setup-server.sh write
+# an unconditional SWAP_SIZE here, which wins over the overlay.
 export BOOT_SIZE=256
 export SWAP_SIZE=${SWAP_SIZE:-1024}
 # Headless: serial console on COM1 as well as VGA.
@@ -70,7 +74,9 @@ LBUOPTS=none
 APKCACHEOPTS=none
 
 # Optional extra packages installed into the new system before first reboot.
-# Space-separated apk package names. Leave empty for a plain base install.
+# Space-separated apk package names; set by pxe-os-switch --packages
+# (comma list there, space-joined here by setup-server.sh). Empty =
+# plain base install.
 export EXTRA_PACKAGES=""
 
 # setup-alpine has no post-install hook, so create one here. The PXE script
@@ -97,6 +103,25 @@ fi
 mkdir -p "$root/etc/runlevels/boot"
 ln -sf /etc/init.d/networking "$root/etc/runlevels/boot/networking"
 # resolv.conf left to the DHCP client (DNS from DHCP)
+
+# PXE_LOCALE_DOMAIN_BEGIN: --locale/--domain from pxe-os-switch
+# (defaults en_GB.UTF-8 / lan), rewritten by setup-server.sh on
+# every run. Alpine/musl has no locale-gen and only C/POSIX/C.UTF-8
+# built in: LANG below (login shells) is for programs that honour
+# it; install musl-locales/lang packages via --packages for more.
+mkdir -p "$root/etc/profile.d"
+printf '%s\n' 'export LANG=en_GB.UTF-8' > "$root/etc/profile.d/10-pxe-locale.sh"
+# Search domain: append, so the static-mode nameserver line above
+# (if any) is kept. In DHCP mode the DHCP client rewrites
+# resolv.conf at boot and may replace or drop this search line.
+if grep -qs '^search ' "$root/etc/resolv.conf"; then
+    sed -i 's/^search .*/search lan/' "$root/etc/resolv.conf"
+else
+    printf 'search lan\n' >> "$root/etc/resolv.conf"
+fi
+grep -qs 'alpine.lan' "$root/etc/hosts" || \
+    printf '127.0.1.1 %s.%s %s\n' 'alpine' 'lan' 'alpine' >> "$root/etc/hosts"
+# PXE_LOCALE_DOMAIN_END
 
 # PXE_IFACE_FIX: use the NIC that carried the install (default route
 # in the live env), not hardcoded eth0 - predictable names differ

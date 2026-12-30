@@ -1,9 +1,26 @@
 #!/bin/sh
 # Runs once at end of install (site set). Admin user is in wheel
-# (installer default); give wheel doas, set UK keyboard.
+# (installer default); give wheel doas, set console keyboard
+# (keymap gb -> wscons encoding uk; us/de/fr/... raw).
 echo 'permit persist :wheel' > /etc/doas.conf
 chmod 0600 /etc/doas.conf
-echo 'keyboard.encoding=uk' >> /etc/wsconsctl.conf
+echo 'keyboard.encoding=__KEYMAP_ENCODING__' >> /etc/wsconsctl.conf
+# Locale: LANG for login shells (best-effort; OpenBSD base has
+# limited locale support and no locale generation).
+[ -n '__LOCALE__' ] && printf 'LANG=__LOCALE__; export LANG\n' >> /etc/profile
+# Search domain: installer writes resolv.conf (from DHCP or the
+# static answers); append ours only if it has no search line yet.
+# Caveat: dhcpleased may rewrite resolv.conf from the router's DHCP
+# lease at boot, replacing this.
+[ -z '__DOMAIN__' ] || grep -q '^search[[:space:]]' /etc/resolv.conf 2>/dev/null || echo 'search __DOMAIN__' >> /etc/resolv.conf
+# Extra packages (switch.sh --packages), non-fatal: a bad name or no
+# route to the CDN warns and the install finishes anyway. Network/DNS
+# here are the installer's; PKG_PATH pins release/arch.
+if [ -n '__EXTRA_PACKAGES__' ]; then
+    echo "Installing extra packages: __EXTRA_PACKAGES__"
+    PKG_PATH=https://cdn.openbsd.org/pub/OpenBSD/__OPENBSD_VERSION__/packages/__OPENBSD_ARCH__/ pkg_add __EXTRA_PACKAGES__ \
+        || echo "WARNING: extra packages failed (PKG_PATH https://cdn.openbsd.org/pub/OpenBSD/__OPENBSD_VERSION__/packages/__OPENBSD_ARCH__/); retry with pkg_add after boot"
+fi
 # --ssh-password-auth no: key-only SSH (key itself via install.conf).
 if [ '__SSH_PASSWORD_AUTH__' = no ]; then
     printf '\nPasswordAuthentication no\nPubkeyAuthentication yes\n' >> /etc/ssh/sshd_config

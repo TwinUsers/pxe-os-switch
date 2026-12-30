@@ -1,9 +1,9 @@
 # Debian __SUITE__ __ARCH__ unattended install. ERASES /dev/__TARGET_DISK__
 # (switch.sh --disk, default sda). In probe mode the password hash
 # below is '!' (locked), not the real hash.
-d-i debian-installer/locale string en_GB.UTF-8
-d-i keyboard-configuration/xkb-keymap select gb
-d-i console-keymaps-at/keymap select gb
+d-i debian-installer/locale string __LOCALE__
+d-i keyboard-configuration/xkb-keymap select __KEYMAP__
+d-i console-keymaps-at/keymap select __KEYMAP__
 
 # DHCP IPv4; IPv6 by autoconfig (SLAAC) on the installed system. __DHCP_LINE__
 # Static IPv4 (--ip); IPv6 by autoconfig (SLAAC) on the installed system. __STATIC_LINE__
@@ -16,7 +16,7 @@ d-i netcfg/get_gateway string __GATEWAY_IP__ __STATIC_LINE__
 d-i netcfg/get_nameservers string __DNS_IP__ __STATIC_LINE__
 d-i netcfg/confirm_static boolean true __STATIC_LINE__
 d-i netcfg/get_hostname string __HOSTNAME__
-d-i netcfg/get_domain string lan
+d-i netcfg/get_domain string __DOMAIN__
 
 d-i mirror/country string manual
 d-i mirror/http/hostname string deb.debian.org
@@ -37,9 +37,45 @@ d-i clock-setup/ntp boolean true
 __FIRMWARE_PRESEED__
 d-i partman-auto/disk string /dev/__TARGET_DISK__
 d-i partman-auto/method string regular
-# atomic recipe: swap is sized by partman from RAM (no fixed swap
-# size in this preseed), root takes the rest of the disk.
-d-i partman-auto/choose_recipe select atomic
+# Default: atomic recipe, swap sized by partman from RAM, root takes
+# the rest. With SWAP_SIZE set, the expert recipe below mirrors atomic
+# (biosgrub/ESP per firmware + /boot) with a fixed-size swap partition
+# (recipe units are decimal MB; setup converts MiB->MB, partman aligns
+# to 1MiB) or no swap at all, and root takes the rest.
+d-i partman/default_filesystem string __FILESYSTEM__ __FS_LINE__
+d-i partman-auto/choose_recipe select __RECIPE_NAME__
+d-i partman-auto/expert_recipe string \ __RECIPE_LINE__
+    pxe :: \ __RECIPE_LINE__
+        1 1 1 free \ __RECIPE_LINE__ __BIOSGRUB_LINE__
+            $bios_boot{ } \ __RECIPE_LINE__ __BIOSGRUB_LINE__
+            method{ biosgrub } \ __RECIPE_LINE__ __BIOSGRUB_LINE__
+        . \ __RECIPE_LINE__ __BIOSGRUB_LINE__
+        538 538 1075 free \ __RECIPE_LINE__ __ESP_LINE__
+            $iflabel{ gpt } \ __RECIPE_LINE__ __ESP_LINE__
+            $reusemethod{ } \ __RECIPE_LINE__ __ESP_LINE__
+            method{ efi } \ __RECIPE_LINE__ __ESP_LINE__
+            format{ } \ __RECIPE_LINE__ __ESP_LINE__
+        . \ __RECIPE_LINE__ __ESP_LINE__
+        512 512 768 ext2 \ __RECIPE_LINE__
+            $defaultignore{ } \ __RECIPE_LINE__
+            method{ format } \ __RECIPE_LINE__
+            format{ } \ __RECIPE_LINE__
+            use_filesystem{ } \ __RECIPE_LINE__
+            filesystem{ ext2 } \ __RECIPE_LINE__
+            mountpoint{ /boot } \ __RECIPE_LINE__
+        . \ __RECIPE_LINE__
+        __SWAP_RECIPE_MB__ __SWAP_RECIPE_MB__ __SWAP_RECIPE_MB__ linux-swap \ __RECIPE_LINE__ __SWAP_PART_LINE__
+            method{ swap } \ __RECIPE_LINE__ __SWAP_PART_LINE__
+            format{ } \ __RECIPE_LINE__ __SWAP_PART_LINE__
+        . \ __RECIPE_LINE__ __SWAP_PART_LINE__
+        500 10000 -1 __ROOT_FILESYSTEM__ \ __RECIPE_LINE__
+            method{ format } \ __RECIPE_LINE__
+            format{ } \ __RECIPE_LINE__
+            use_filesystem{ } \ __RECIPE_LINE__
+            filesystem{ __ROOT_FILESYSTEM__ } \ __RECIPE_LINE__
+            mountpoint{ / } \ __RECIPE_LINE__
+        . __RECIPE_LINE__
+d-i partman-basicfilesystems/no_swap boolean false __NOSWAP_LINE__
 d-i partman-partitioning/confirm_write_new_label boolean true
 d-i partman/choose_partition select finish
 d-i partman/confirm boolean true
@@ -48,7 +84,7 @@ d-i partman-md/confirm boolean true
 d-i partman-lvm/confirm boolean true
 
 d-i pkgsel/run_tasksel boolean false
-d-i pkgsel/include string openssh-server sudo
+d-i pkgsel/include string openssh-server sudo__EXTRA_PACKAGES_SPACE__
 d-i pkgsel/upgrade select none
 popularity-contest popularity-contest/participate boolean false
 
@@ -88,4 +124,5 @@ d-i preseed/late_command string \
   if [ '__SSH_PASSWORD_AUTH__' = no ]; then \
     mkdir -p /target/etc/ssh/sshd_config.d; \
     printf 'PasswordAuthentication no\nPubkeyAuthentication yes\n' > /target/etc/ssh/sshd_config.d/10-pxe-ssh.conf; \
-  fi
+  fi; \
+  true

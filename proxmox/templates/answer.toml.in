@@ -5,8 +5,10 @@
 # given to switch.sh; the [first-boot] script additionally creates the
 # --user account with the same password and sudo.
 [global]
-keyboard = "en-gb"
-country = "gb"
+# Keyboard from --keymap (gb -> en-gb), country from --locale
+# territory (en_GB -> gb), fqdn host.--domain (default lan).
+keyboard = "__KEYBOARD__"
+country = "__COUNTRY__"
 fqdn = "__FQDN__"
 mailto = "root@__FQDN__"
 timezone = "__TIMEZONE__"
@@ -38,7 +40,14 @@ __STATIC_ONLY__dns = "__DNS_IP__"
 __STATIC_ONLY__filter.ID_NET_NAME = "e*"
 
 [disk-setup]
-filesystem = "ext4"
+# Filesystem from --filesystem (ext4 default; xfs/btrfs also).
+# Swap from --swap: on ext4/xfs an explicit size/none renders as
+# lvm.swapsize in GiB below (0 = no swap LV; line omitted = PVE
+# default, RAM clamped to 4-8 GiB; installer refuses > hdsize/8).
+# btrfs has no swapsize key and gets no installer swap: a MiB size
+# there is created as a swapfile by first-boot.sh instead.
+filesystem = "__FILESYSTEM__"
+__SWAP_ONLY__lvm.swapsize = __SWAP_GIB__
 # Candidate disks, first usable one wins. ERASES that disk completely.
 # switch.sh --disk NAME makes this exactly ["NAME"]; without it the
 # candidate list below is used - multi-disk target: probe first.

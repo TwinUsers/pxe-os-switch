@@ -10,6 +10,15 @@ ADMIN_USER="__ADMIN_USER__"
 ADMIN_PASSWORD_HASH='__ADMIN_PASSWORD_HASH__'
 HOSTNAME="__HOSTNAME__"
 TIMEZONE="__TIMEZONE__"
+# Install options from switch.sh (defaults gb/en_GB.UTF-8/lan/ext4).
+KEYMAP="__KEYMAP__"
+LOCALE="__LOCALE__"
+DOMAIN="__DOMAIN__"
+FILESYSTEM="__FILESYSTEM__"
+# Empty = scaled swapfile, none = no swap, else MiB.
+SWAP_SIZE_OPT="__SWAP_SIZE__"
+# Space-separated extra pacstrap packages; empty = none.
+EXTRA_PACKAGES="__EXTRA_PACKAGES__"
 FIRMWARE_REQ="__FIRMWARE__"
 # Static IPv4 (--ip via switch.sh); empty = DHCP. Gateway/DNS are the
 # server's LAN gateway unless switch.sh was told otherwise.
@@ -31,6 +40,13 @@ trap 'status failed' ERR
 status started
 [ "$(id -u)" -eq 0 ] || die "must run as root (archiso autologin does)"
 command -v pacstrap >/dev/null || die "pacstrap not found - not an archiso live environment?"
+# Root filesystem tool must exist before anything is erased
+# (archiso ships e2fsprogs, xfsprogs and btrfs-progs).
+case "$FILESYSTEM" in ext4|xfs|btrfs) ;; *) die "FILESYSTEM must be ext4, xfs or btrfs (got: $FILESYSTEM)" ;; esac
+command -v "mkfs.$FILESYSTEM" >/dev/null || die "mkfs.$FILESYSTEM not found in live environment"
+if [ "$FILESYSTEM" = btrfs ]; then
+    command -v btrfs >/dev/null || die "btrfs tool not found in live environment (needed for swapfile)"
+fi
 
 # Target disk: --disk if given, else the first NON-removable disk
 # (lsblk TYPE=disk already excludes loop/rom; RM=0 excludes USB/SD).
@@ -62,7 +78,14 @@ if [ "$DISK_BYTES" -lt 4294967296 ]; then
     SWAP_BYTES=0
     echo "WARNING: disk $DISK is under 4 GiB; skipping swapfile" >&2
 fi
-echo "Disk: $DISK_BYTES bytes, swapfile: $SWAP_BYTES bytes"
+# Explicit --swap wins over the scaled size (and the small-disk skip).
+case "$SWAP_SIZE_OPT" in
+    '') ;;
+    none|0) SWAP_BYTES=0 ;;
+    *[!0-9]*) die "SWAP_SIZE must be empty, none or MiB integer (got: $SWAP_SIZE_OPT)" ;;
+    *) SWAP_BYTES=$((10#$SWAP_SIZE_OPT * 1048576)) ;;
+esac
+echo "Disk: $DISK_BYTES bytes, swapfile: $SWAP_BYTES bytes, root filesystem: $FILESYSTEM"
 
 # Firmware selection (GRUB either way, GPT both): auto detects from
 # the boot mode; uefi requires an EFI boot, bios forces i386-pc grub.
@@ -97,8 +120,10 @@ if [ -n "$TARGET_IP_STATIC" ]; then
 fi
 
 status partitioning
-# GPT in both modes: ESP for UEFI, bios_grub partition for BIOS, ext4 root.
-# Swap is a scaled swapfile (see SWAP_BYTES above) created after pacstrap.
+# GPT in both modes: ESP for UEFI, bios_grub partition for BIOS,
+# root filesystem per --filesystem (ext4 default, xfs or btrfs;
+# GRUB reads all three, /boot stays on the root partition).
+# Swap is a swapfile (see SWAP_BYTES above) created after pacstrap.
 if [ "$UEFI" = 1 ]; then
     sfdisk "$DISK" <<EOF
 label: gpt
@@ -114,7 +139,11 @@ EOF
 fi
 sleep 2
 ROOT_PART="${P}2"
-mkfs.ext4 -F -L arch-root "$ROOT_PART"
+case "$FILESYSTEM" in
+    ext4) mkfs.ext4 -F -L arch-root "$ROOT_PART" ;;
+    xfs) mkfs.xfs -f -L arch-root "$ROOT_PART" ;;
+    btrfs) mkfs.btrfs -f -L arch-root "$ROOT_PART" ;;
+esac
 mount "$ROOT_PART" /mnt
 if [ "$UEFI" = 1 ]; then
     mkfs.fat -F 32 -n ESP "${P}1"
@@ -125,35 +154,63 @@ fi
 status pacstrap
 PKGS="base linux linux-firmware grub dhcpcd openssh sudo"
 [ "$UEFI" = 1 ] && PKGS="$PKGS efibootmgr"
+# Filesystem userspace for the installed system (e2fsprogs is in base).
+case "$FILESYSTEM" in
+    xfs) PKGS="$PKGS xfsprogs" ;;
+    btrfs) PKGS="$PKGS btrfs-progs" ;;
+esac
+# Extra packages from switch.sh --packages (space-separated here).
+[ -n "$EXTRA_PACKAGES" ] && PKGS="$PKGS $EXTRA_PACKAGES"
 # shellcheck disable=SC2086
 pacstrap -K /mnt $PKGS
 
 status configuring
 genfstab -U /mnt >> /mnt/etc/fstab
-# Scaled swapfile: min(2 GiB, disk/8), skipped if disk < 4 GiB.
+# Swapfile: scaled min(2 GiB, disk/8) by default, --swap MiB/none
+# overrides. btrfs needs mkswapfile (NOCOW, uncompressed, formatted);
+# fallocate+mkswap is refused by the kernel on btrfs. xfs/ext4
+# fallocate is fine.
 if [ "$SWAP_BYTES" -gt 0 ]; then
-    fallocate -l "$SWAP_BYTES" /mnt/swapfile
+    if [ "$FILESYSTEM" = btrfs ]; then
+        btrfs filesystem mkswapfile --size "$((SWAP_BYTES / 1048576))M" /mnt/swapfile
+    else
+        fallocate -l "$SWAP_BYTES" /mnt/swapfile
+        mkswap /mnt/swapfile
+    fi
     chmod 600 /mnt/swapfile
-    mkswap /mnt/swapfile
     echo "/swapfile none swap defaults 0 0" >> /mnt/etc/fstab
 else
-    echo "WARNING: no swapfile (disk under 4 GiB)" >&2
+    echo "WARNING: no swapfile (--swap none or disk under 4 GiB)" >&2
 fi
+
+# Locale helpers for the chroot below: regex-escaped name, and the
+# charset for the append-if-absent locale.gen line.
+LOCALE_RE=$(printf '%s' "$LOCALE" | sed 's/\./\\./g')
+LOCALE_CHARSET=UTF-8
+case "$LOCALE" in
+    *.*) _loc=${LOCALE%%@*}; LOCALE_CHARSET=${_loc##*.}; unset _loc ;;
+esac
 
 # Root gets the same password as the admin user (documented in README);
 # sudo via wheel is the normal path.
 arch-chroot /mnt /bin/bash -euo pipefail <<CHROOT
 ln -sf "/usr/share/zoneinfo/$TIMEZONE" /etc/localtime
 hwclock --systohc
-sed -i 's/^#en_GB.UTF-8 UTF-8/en_GB.UTF-8 UTF-8/' /etc/locale.gen
+# Uncomment LOCALE in locale.gen (append the line if the locale is
+# not listed at all); an unknown locale fails locale-gen here.
+if grep -q "^#\?$LOCALE_RE[[:space:]]" /etc/locale.gen; then
+    sed -i "s/^#\($LOCALE_RE[[:space:]]\)/\1/" /etc/locale.gen
+else
+    echo "$LOCALE $LOCALE_CHARSET" >> /etc/locale.gen
+fi
 locale-gen
-echo "LANG=en_GB.UTF-8" > /etc/locale.conf
-echo "KEYMAP=uk" > /etc/vconsole.conf
+echo "LANG=$LOCALE" > /etc/locale.conf
+echo "KEYMAP=$KEYMAP" > /etc/vconsole.conf
 echo "$HOSTNAME" > /etc/hostname
 cat > /etc/hosts <<HOSTS
 127.0.0.1 localhost
 ::1 localhost
-127.0.1.1 $HOSTNAME.localdomain $HOSTNAME
+127.0.1.1 $HOSTNAME.${DOMAIN:-localdomain} $HOSTNAME
 HOSTS
 useradd -m -G wheel -s /bin/bash "$ADMIN_USER"
 usermod -p '$ADMIN_PASSWORD_HASH' "$ADMIN_USER"
@@ -163,6 +220,16 @@ sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
 # IPv4 block for the PXE interface. Either way dhcpcd still does
 # IPv6 RA autoconfig + DHCPv6 (a static ip_address only replaces
 # DHCPv4 on that interface).
+# Search domain (--domain, default lan), global so it applies in
+# both modes; must precede any interface block below. dhcpcd writes
+# it as the resolv.conf search line.
+if [ -n "$DOMAIN" ]; then
+cat >> /etc/dhcpcd.conf <<DHCPCD
+
+# Search domain from pxe-os-switch --domain.
+static domain_search=$DOMAIN
+DHCPCD
+fi
 if [ -n "$TARGET_IP_STATIC" ]; then
     cat >> /etc/dhcpcd.conf <<DHCPCD
 

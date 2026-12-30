@@ -15,6 +15,10 @@ TIMEZONE="__TIMEZONE__"
 FIRMWARE_REQ="__FIRMWARE__"
 ALLOW_INSTALL="__ALLOW_INSTALL__"
 TARGET_DISK="__TARGET_DISK__"
+# Install options from switch.sh: root filesystem (ext4 default)
+# and swap (empty = scaled, none = no swap, else MiB).
+FILESYSTEM="__FILESYSTEM__"
+SWAP_SIZE_OPT="__SWAP_SIZE__"
 
 MAC=$(ip -o link show | grep -v ' lo:' | grep -oE 'link/ether [0-9a-f:]{17}' | head -n 1 | cut -d' ' -f2)
 status() {
@@ -38,6 +42,9 @@ grep -qw 'pxe_install=1' /proc/cmdline || \
 status started
 [ "$(id -u)" -eq 0 ] || die "must run as root: curl $SERVER/install.sh | sudo bash"
 command -v nixos-install >/dev/null || die "nixos-install not found - not a NixOS live environment?"
+# Root filesystem tool must exist before anything is erased.
+case "$FILESYSTEM" in ext4|xfs|btrfs) ;; *) die "FILESYSTEM must be ext4, xfs or btrfs (got: $FILESYSTEM)" ;; esac
+command -v "mkfs.$FILESYSTEM" >/dev/null || die "mkfs.$FILESYSTEM not found in live environment"
 
 if [ -n "$TARGET_DISK" ]; then
     DISK_NAME=$TARGET_DISK
@@ -61,10 +68,17 @@ swap_mib_for() {
 DISK_BYTES=$(lsblk -bdno SIZE "$DISK" | head -n 1)
 case "$DISK_BYTES" in ''|*[!0-9]*) die "cannot read size of $DISK" ;; esac
 SWAP_MIB=$(swap_mib_for "$DISK_BYTES")
+# Explicit --swap wins over the scaled size (and the small-disk skip).
+case "$SWAP_SIZE_OPT" in
+    '') ;;
+    none|0) SWAP_MIB=0 ;;
+    *[!0-9]*) die "SWAP_SIZE must be empty, none or MiB integer (got: $SWAP_SIZE_OPT)" ;;
+    *) SWAP_MIB=$((10#$SWAP_SIZE_OPT)) ;;
+esac
 if [ "$SWAP_MIB" -gt 0 ]; then
-    echo "Swapfile: ${SWAP_MIB} MiB"
+    echo "Swapfile: ${SWAP_MIB} MiB, root filesystem: $FILESYSTEM"
 else
-    echo "WARNING: disk under 4 GiB; installing without swap"
+    echo "WARNING: installing without swap (--swap none or disk under 4 GiB)"
 fi
 
 if [ -d /sys/firmware/efi ]; then BOOTED_UEFI=1; else BOOTED_UEFI=0; fi
@@ -86,7 +100,9 @@ getent hosts cache.nixos.org >/dev/null 2>&1 || \
     die "no DNS/internet on target; nixos-install cannot fetch packages"
 
 status partitioning
-# GPT in both modes: ESP for UEFI, bios_grub partition for BIOS, ext4 root.
+# GPT in both modes: ESP for UEFI, bios_grub partition for BIOS,
+# root filesystem per --filesystem (ext4 default, xfs or btrfs;
+# nixos-generate-config records the type, GRUB reads all three).
 if [ "$UEFI" = 1 ]; then
     sfdisk "$DISK" <<EOF
 label: gpt
@@ -102,7 +118,11 @@ EOF
 fi
 sleep 2
 ROOT_PART="${P}2"
-mkfs.ext4 -F -L nixos "$ROOT_PART"
+case "$FILESYSTEM" in
+    ext4) mkfs.ext4 -F -L nixos "$ROOT_PART" ;;
+    xfs) mkfs.xfs -f -L nixos "$ROOT_PART" ;;
+    btrfs) mkfs.btrfs -f -L nixos "$ROOT_PART" ;;
+esac
 mount "$ROOT_PART" /mnt
 if [ "$UEFI" = 1 ]; then
     mkfs.fat -F 32 -n ESP "${P}1"

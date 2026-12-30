@@ -66,3 +66,16 @@ Firmware: BIOS only (both arches); `--firmware uefi` is refused. Native bootbloc
 Minimal sets only, sshd enabled at boot with password login for the admin user.
 
 SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).
+
+Options (via switch.sh env; empty = default): `--packages a,b`
+(pkgsrc binary packages via chroot `pkg_add`, PKG_PATH
+`https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/<x86_64|i386>/<version>/All`;
+failure warns, install continues), `--timezone` (default
+Europe/London), `--keymap` (default gb -> wscons `encoding uk` in
+/etc/wscons.conf; us/de/fr/... raw), `--locale` (default
+en_GB.UTF-8, `LANG` in /etc/profile; NetBSD base locale support is
+limited, best-effort), `--domain` (default lan; hostname becomes
+host.domain in myname/rc.conf, search domain via dhcpcd.conf
+`static domain_search` in DHCP mode or resolv.conf in static mode,
+dnsmasq domain-name), `--swap` (MiB exact or `none`; empty = scaled
+above). `--filesystem` is refused: FFS only.

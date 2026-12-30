@@ -167,7 +167,8 @@ df -h                      # disk layout
   In the installer shell: `dmesg | grep -E "sd0|wd0|ld0"` and `disklabel sd0` (or wd0).
 - **Install done but it PXE-boots into sysinst again:** hard drive isn't
   first in Boot Sequence yet — see step 7. Don't re-run `i.sh` with
-  `ALLOW_INSTALL=1` or it will reinstall over your system. Set it back to 0
-  on the server once installed.
+  `ALLOW_INSTALL=1` or it will reinstall over your system. Switch
+  back to probe on the server once installed (PXE keeps serving
+  until you do).
 - **Forgot which IP:** check the router's DHCP leases for hostname
   `netbsd` (the installed system is DHCP; `TARGET_IP` was install-time only).

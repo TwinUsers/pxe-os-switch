@@ -3,9 +3,9 @@
 # real hash; the real hash is rendered only for --install.
 autoinstall:
   version: 1
-  locale: en_GB.UTF-8
+  locale: __LOCALE__
   keyboard:
-    layout: gb
+    layout: __KEYMAP__
   timezone: __TIMEZONE__
   identity:
     hostname: __HOSTNAME__
@@ -30,6 +30,11 @@ autoinstall:
             via: __GATEWAY_IP__ __STATIC_LINE__
         nameservers: __STATIC_LINE__
           addresses: ["__DNS_IP__"] __STATIC_LINE__
+          search: ["__DOMAIN__"] __STATIC_LINE__ __DOMAIN_LINE__
+        # Search domain only; DNS servers still come from DHCP. The __DHCP_LINE__ __DOMAIN_LINE__
+        # static nameservers block above carries search too. __DHCP_LINE__ __DOMAIN_LINE__
+        nameservers: __DHCP_LINE__ __DOMAIN_LINE__
+          search: ["__DOMAIN__"] __DHCP_LINE__ __DOMAIN_LINE__
         dhcp6: true
   storage:
     layout:
@@ -38,6 +43,11 @@ autoinstall:
       # --disk there is no match and subiquity picks the disk.
       match: __DISK_LINE__
         path: /dev/__TARGET_DISK__ __DISK_LINE__
+    # Swapfile size (curtin): exact MiB, or 0 for none. Only present __SWAP_LINE__
+    # when SWAP_SIZE is set; otherwise subiquity sizes it. __SWAP_LINE__
+    swap: __SWAP_LINE__
+      size: __SWAP_SIZE_VALUE__ __SWAP_LINE__
   packages:
     - openssh-server
+__EXTRA_PACKAGES_YAML__ __EXTRA_PACKAGES_LINE__
   shutdown: reboot

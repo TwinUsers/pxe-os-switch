@@ -9,6 +9,11 @@ PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}
 PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
 PXE_SUBNET_ENV=${PXE_SUBNET:-}; TARGET_IP_ENV=${TARGET_IP:-}; TARGET_DISK_ENV=${TARGET_DISK:-}
 ALLOW_INSTALL_ENV=${ALLOW_INSTALL:-}; HOSTNAME_ENV=${HOSTNAME:-}
+# switch.sh options (empty = default, applied below). Saved before
+# config.env so env TIMEZONE wins over config.env's, like HOSTNAME_ENV.
+EXTRA_PACKAGES_ENV=${EXTRA_PACKAGES:-}; TIMEZONE_ENV=${TIMEZONE:-}
+KEYMAP_ENV=${KEYMAP:-}; LOCALE_ENV=${LOCALE:-}; DOMAIN_ENV=${DOMAIN:-}
+SWAP_SIZE_ENV=${SWAP_SIZE:-}; FILESYSTEM_ENV=${FILESYSTEM:-}
 . "$script_dir/config.env"
 # Env wins; HOSTNAME_ENV avoids bash's auto-set $HOSTNAME (server name).
 [ -n "$ALLOW_INSTALL_ENV" ] && ALLOW_INSTALL=$ALLOW_INSTALL_ENV
@@ -67,6 +72,42 @@ if [ "$SSH_PASSWORD_AUTH" = no ] && [ -z "$SSH_PUBKEY" ]; then
     echo "ERROR: SSH_PASSWORD_AUTH=no requires SSH_PUBKEY (use switch.sh --ssh-key FILE)" >&2; exit 1
 fi
 if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=false; fi
+
+# --- switch.sh options: packages/timezone/keymap/locale/domain/swap/fs ---
+# FFS only: refuse any filesystem choice (switch.sh refuses too; this
+# guards standalone runs).
+[ -z "$FILESYSTEM_ENV" ] || { echo "ERROR: FILESYSTEM=$FILESYSTEM_ENV not supported for netbsd (FFS only)" >&2; exit 1; }
+[ -n "$TIMEZONE_ENV" ] && TIMEZONE=$TIMEZONE_ENV
+TIMEZONE=${TIMEZONE:-Europe/London}
+KEYMAP=$KEYMAP_ENV
+LOCALE=$LOCALE_ENV
+DOMAIN=$DOMAIN_ENV
+DOMAIN_DNS=${DOMAIN:-lan}
+# wscons encoding names: gb is 'uk'; us/de/fr/... pass through raw.
+case "$KEYMAP" in '') KEYMAP_ENCODING= ;; gb) KEYMAP_ENCODING=uk ;; *) KEYMAP_ENCODING=$KEYMAP ;; esac
+# FQDN for myname/rc.conf (dnsmasq keeps the bare hostname). A hostname
+# that already contains a dot is used as-is.
+case "${HOSTNAME:-}" in
+    '') FQDN= ;;
+    *.*) FQDN=$HOSTNAME ;;
+    *) if [ -n "$DOMAIN" ]; then FQDN=$HOSTNAME.$DOMAIN; else FQDN=$HOSTNAME; fi ;;
+esac
+# Extra pkgsrc packages: comma list -> space list for pkg_add.
+EXTRA_PACKAGES=$(printf '%s' "$EXTRA_PACKAGES_ENV" | tr ',' ' ')
+# Swap: empty = scaled in i.sh; none = 0 sectors; MiB -> sectors (512B).
+case "$SWAP_SIZE_ENV" in
+    '') SWAP_SECTORS_OVERRIDE= ;;
+    none) SWAP_SECTORS_OVERRIDE=0 ;;
+    *[!0-9]*) echo "ERROR: SWAP_SIZE must be empty, 'none' or MiB integer (got: $SWAP_SIZE_ENV)" >&2; exit 1 ;;
+    *) [ "$SWAP_SIZE_ENV" -gt 0 ] || { echo "ERROR: SWAP_SIZE must be > 0 MiB or 'none'" >&2; exit 1; }
+       SWAP_SECTORS_OVERRIDE=$((SWAP_SIZE_ENV * 2048)) ;;
+esac
+# Validate render-bound values (they land in sed/shell contexts).
+for v in "$TIMEZONE" "$KEYMAP_ENCODING" "$LOCALE" "$DOMAIN" "$EXTRA_PACKAGES"; do
+    [ -n "$v" ] || continue
+    printf '%s' "$v" | grep -qE '^[A-Za-z0-9_./@+ -]+$' || { echo "ERROR: invalid option value: $v" >&2; exit 1; }
+done
+case "$DOMAIN" in ''|.*|*.|*..*) [ -z "$DOMAIN" ] || { echo "ERROR: DOMAIN must be a DNS domain like lan or home.arpa (got: $DOMAIN)" >&2; exit 1; } ;; esac
 
 # RELEASE env (e.g. 10.1) overrides NETBSD_VERSION from config.env.
 [ -n "${RELEASE:-}" ] && NETBSD_VERSION=$RELEASE
@@ -146,6 +187,8 @@ prune_baks() { ls -t "$1".bak.* 2>/dev/null | tail -n +4 | while IFS= read -r ol
 # ships in both release trees; amd64 INSTALL kernel/sets from amd64/).
 ARCH=${ARCH:-i386}
 case "$ARCH" in i386|amd64) ;; *) die "ARCH must be i386 or amd64 (got: $ARCH)" ;; esac
+# pkgsrc binary-package tree uses uname -p naming: amd64 -> x86_64.
+case "$ARCH" in amd64) PKG_ARCH=x86_64 ;; *) PKG_ARCH=$ARCH ;; esac
 # Firmware: BIOS/MBR only (pxeboot_ia32 + MBR install script). NetBSD
 # UEFI PXE (bootx64.efi) is unverified in this kit, so refuse it.
 case "${FIRMWARE:-auto}" in
@@ -203,6 +246,7 @@ for spec in "installation/misc pxeboot_ia32.bin" "binary/kernel netbsd-INSTALL.g
 done
 chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
 
+
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 # Block values contain literal \n for GNU sed; escape only & and |.
 render() {
@@ -223,6 +267,14 @@ render() {
         -e "s|__NET_COMMENT__|$(sed_escape "$NET_COMMENT")|g" \
         -e "s|__HOSTNAME_FIELD__|$([ -n "${HOSTNAME:-}" ] && echo ",$HOSTNAME")|g" \
         -e "s|__HOSTNAME__|$(sed_escape "${HOSTNAME:-}")|g" \
+        -e "s|__FQDN__|$(sed_escape "$FQDN")|g" \
+        -e "s|__DOMAIN_DNS__|$(sed_escape "$DOMAIN_DNS")|g" \
+        -e "s|__DOMAIN__|$(sed_escape "$DOMAIN")|g" \
+        -e "s|__KEYMAP_ENCODING__|$(sed_escape "$KEYMAP_ENCODING")|g" \
+        -e "s|__LOCALE__|$(sed_escape "$LOCALE")|g" \
+        -e "s|__EXTRA_PACKAGES__|$(sed_escape "$EXTRA_PACKAGES")|g" \
+        -e "s|__SWAP_SECTORS_OVERRIDE__|$(sed_escape "$SWAP_SECTORS_OVERRIDE")|g" \
+        -e "s|__PKG_ARCH__|$(sed_escape "$PKG_ARCH")|g" \
         -e "s|__ADMIN_USER__|$(sed_escape "$ADMIN_USER")|g" \
         -e "s|__ADMIN_PASSWORD_HASH__|$(sed_escape "$ADMIN_PASSWORD_HASH")|g" \
         -e "s|__TIMEZONE__|$(sed_escape "$TIMEZONE")|g" \
@@ -236,7 +288,8 @@ render() {
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
         "$1" | { if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi; } \
-             | { if [ -n "$TARGET_IP_STATIC" ]; then sed 's| *__STATIC_LINE__||g'; else sed '/__STATIC_LINE__/d'; fi; } > "$2"
+             | { if [ -n "$TARGET_IP_STATIC" ]; then sed 's| *__STATIC_LINE__||g'; else sed '/__STATIC_LINE__/d'; fi; } \
+             | { if [ -n "$TARGET_IP_STATIC" ]; then sed '/__DHCP_LINE__/d'; else sed 's| *__DHCP_LINE__||g'; fi; } > "$2"
 }
 
 log "Rendering configs and install script"

@@ -13,6 +13,11 @@ PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOS
 PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
 PXE_SUBNET_ENV=${PXE_SUBNET:-}; TARGET_IP_ENV=${TARGET_IP:-}; TARGET_DISK_ENV=${TARGET_DISK:-}
 ALLOW_INSTALL_ENV=${ALLOW_INSTALL:-}
+# switch.sh options (empty = default, applied below). Saved before
+# config.env so env TIMEZONE wins over config.env's, like HOSTNAME_ENV.
+EXTRA_PACKAGES_ENV=${EXTRA_PACKAGES:-}; TIMEZONE_ENV=${TIMEZONE:-}
+KEYMAP_ENV=${KEYMAP:-}; LOCALE_ENV=${LOCALE:-}; DOMAIN_ENV=${DOMAIN:-}
+SWAP_SIZE_ENV=${SWAP_SIZE:-}; FILESYSTEM_ENV=${FILESYSTEM:-}
 # shellcheck disable=SC1091
 . "$script_dir/config.env"
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
@@ -63,6 +68,42 @@ if [ "$SSH_PASSWORD_AUTH" = no ] && [ -z "$SSH_PUBKEY" ]; then
     echo "ERROR: SSH_PASSWORD_AUTH=no requires SSH_PUBKEY (use switch.sh --ssh-key FILE)" >&2; exit 1
 fi
 if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=false; fi
+
+# --- switch.sh options: packages/timezone/keymap/locale/domain/swap/fs ---
+# FFS only: refuse any filesystem choice (switch.sh refuses too; this
+# guards standalone runs).
+[ -z "$FILESYSTEM_ENV" ] || { echo "ERROR: FILESYSTEM=$FILESYSTEM_ENV not supported for openbsd (FFS only)" >&2; exit 1; }
+[ -n "$TIMEZONE_ENV" ] && TIMEZONE=$TIMEZONE_ENV
+TIMEZONE=${TIMEZONE:-Europe/London}
+KEYMAP=${KEYMAP_ENV:-gb}
+LOCALE=$LOCALE_ENV
+DOMAIN=$DOMAIN_ENV
+DOMAIN_DNS=${DOMAIN:-lan}
+# wscons encoding names: gb is 'uk'; us/de/fr/... pass through raw.
+case "$KEYMAP" in gb) KEYMAP_ENCODING=uk ;; *) KEYMAP_ENCODING=$KEYMAP ;; esac
+# FQDN for install.conf (dnsmasq keeps the bare hostname). A hostname
+# that already contains a dot is used as-is.
+case "${HOSTNAME:-}" in
+    '') FQDN= ;;
+    *.*) FQDN=$HOSTNAME ;;
+    *) if [ -n "$DOMAIN" ]; then FQDN=$HOSTNAME.$DOMAIN; else FQDN=$HOSTNAME; fi ;;
+esac
+# Extra packages: comma list -> space list for pkg_add in install.site.
+EXTRA_PACKAGES=$(printf '%s' "$EXTRA_PACKAGES_ENV" | tr ',' ' ')
+# Swap: empty = installer autopartition default (no template served,
+# no install.conf line); 'none' or MiB integer = served disklabel
+# autopartitioning template (see write_disklabel_template below).
+case "$SWAP_SIZE_ENV" in
+    ''|none) ;;
+    *[!0-9]*) echo "ERROR: SWAP_SIZE must be empty, 'none' or MiB integer (got: $SWAP_SIZE_ENV)" >&2; exit 1 ;;
+    *) [ "$SWAP_SIZE_ENV" -gt 0 ] || { echo "ERROR: SWAP_SIZE must be > 0 MiB or 'none'" >&2; exit 1; } ;;
+esac
+# Validate render-bound values (they land in sed/shell contexts).
+for v in "$TIMEZONE" "$KEYMAP_ENCODING" "$LOCALE" "$DOMAIN" "$EXTRA_PACKAGES"; do
+    [ -n "$v" ] || continue
+    printf '%s' "$v" | grep -qE '^[A-Za-z0-9_./@+ -]+$' || { echo "ERROR: invalid option value: $v" >&2; exit 1; }
+done
+case "$DOMAIN" in ''|.*|*.|*..*) [ -z "$DOMAIN" ] || { echo "ERROR: DOMAIN must be a DNS domain like lan or home.arpa (got: $DOMAIN)" >&2; exit 1; } ;; esac
 [ -n "${RELEASE:-}" ] && OPENBSD_VERSION=$RELEASE
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
@@ -196,6 +237,7 @@ done
 if [ "$ALLOW_INSTALL" = 1 ]; then bootfile=auto_install; else bootfile=pxeboot; fi
 # site set: install.site (doas + UK keyboard), built locally.
 site_stage=$(mktemp -d); trap 'rm -rf "$site_stage"' EXIT
+
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 render() {
     sed \
@@ -212,6 +254,12 @@ render() {
         -e "s|__IPV4_ANSWER__|$(sed_escape "$IPV4_ANSWER")|g" \
         -e "s|__TARGET_NETMASK__|$(sed_escape "$TARGET_NETMASK")|g" \
         -e "s|__HOSTNAME__|$(sed_escape "$HOSTNAME")|g" \
+        -e "s|__FQDN__|$(sed_escape "$FQDN")|g" \
+        -e "s|__DOMAIN_DNS__|$(sed_escape "$DOMAIN_DNS")|g" \
+        -e "s|__DOMAIN__|$(sed_escape "$DOMAIN")|g" \
+        -e "s|__KEYMAP_ENCODING__|$(sed_escape "$KEYMAP_ENCODING")|g" \
+        -e "s|__LOCALE__|$(sed_escape "$LOCALE")|g" \
+        -e "s|__EXTRA_PACKAGES__|$(sed_escape "$EXTRA_PACKAGES")|g" \
         -e "s|__ADMIN_USER__|$(sed_escape "$ADMIN_USER")|g" \
         -e "s|__ADMIN_PASSWORD_HASH__|$(sed_escape "$ADMIN_PASSWORD_HASH")|g" \
         -e "s|__TIMEZONE__|$(sed_escape "$TIMEZONE")|g" \
@@ -225,7 +273,8 @@ render() {
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
         "$1" | { if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi; } \
-             | { if [ -n "$TARGET_IP_STATIC" ]; then sed 's| *__STATIC_LINE__||g'; else sed '/__STATIC_LINE__/d'; fi; } > "$2"
+             | { if [ -n "$TARGET_IP_STATIC" ]; then sed 's| *__STATIC_LINE__||g'; else sed '/__STATIC_LINE__/d'; fi; } \
+             | { if [ -n "$SWAP_SIZE_ENV" ]; then sed 's| *__SWAP_LINE__||g'; else sed '/__SWAP_LINE__/d'; fi; } > "$2"
 }
 render "$script_dir/templates/install.site.in" "$site_stage/install.site"
 chmod 0755 "$site_stage/install.site"
@@ -236,8 +285,33 @@ log "Rendering configs (bootfile=$bootfile)"
 # redacted to '!' and the bootfile is plain pxeboot, so autoinstall
 # does not trigger (do not choose (A)utoinstall by hand in probe).
 render "$script_dir/templates/install.conf.in" "$HTTP_ROOT/install.conf"
+# SWAP_SIZE set: serve a disklabel(8) autopartitioning template and
+# point install.conf at it (__SWAP_LINE__ lines). The template mirrors
+# the documented >10GB default layout (ranges/percentages; src/obj
+# minimums lowered so smaller disks still fit) with swap exact
+# (<MiB>M) or omitted ('none'). Unset: no template, installer default.
+# Caveat: supplying any template replaces the installer's size-tiered
+# builtin, so other partitions follow this table, not the tier for
+# the actual disk size; exact swap may round to disklabel alignment.
+if [ -n "$SWAP_SIZE_ENV" ]; then
+    {
+        echo "/ 150M-1G 5%"
+        [ "$SWAP_SIZE_ENV" = none ] || echo "swap ${SWAP_SIZE_ENV}M"
+        echo "/tmp 120M-4G 8%"
+        echo "/var 80M-4G 13%"
+        echo "/usr 1500M-30G 10%"
+        echo "/usr/X11R6 384M-1G 3%"
+        echo "/usr/local 1G-20G 15%"
+        echo "/usr/src 100M-3G 2%"
+        echo "/usr/obj 100M-6G 4%"
+        echo "/home 256M-* 40%"
+    } > "$HTTP_ROOT/disklabel.template"
+else
+    rm -f "$HTTP_ROOT/disklabel.template"
+fi
 chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
-secure_served "$HTTP_ROOT/install.conf"
+# site tarball served nginx-only (0640) like install.conf.
+secure_served "$HTTP_ROOT/install.conf" "$sets_dir/site${ver_token}.tgz"
 mkdir -p /etc/dnsmasq.d
 [ -e /etc/dnsmasq.d/openbsd-pxe.conf ] && cp -a /etc/dnsmasq.d/openbsd-pxe.conf "/etc/dnsmasq.d/openbsd-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
 prune_baks /etc/dnsmasq.d/openbsd-pxe.conf

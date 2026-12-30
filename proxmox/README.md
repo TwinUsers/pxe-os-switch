@@ -25,8 +25,9 @@ sudo ../switch.sh proxmox --user alice --install --ip 192.168.1.50/24  # static 
   the disk-list: exactly `["<disk>"]` with `--disk sda`/`nvme0n1`/
   `vda` via switch.sh, else the candidate list
   (`sda`/`nvme0n1`/`vda`/`sdb`/`nvme1n1`, first usable wins —
-  multi-disk target: probe first and check), then reboot. Switch
-  back to probe afterwards or a PXE-first target reinstalls itself.
+  multi-disk target: probe first and check), then reboot. PXE
+  keeps serving until you switch back to probe; keep PXE after
+  the disk in the boot order or a PXE-first target reinstalls itself.
 
 ## How the PXE files are made
 

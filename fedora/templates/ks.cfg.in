@@ -3,10 +3,10 @@
 # in install mode it contains the admin password hash (probe mode: the
 # hash is redacted to a ! placeholder and this file is not used).
 text
-lang en_GB.UTF-8
-keyboard --xlayouts='gb'
+lang __LOCALE__
+keyboard --xlayouts='__KEYMAP__'
 timezone __TIMEZONE__ --utc
-network --device=link __BOOTPROTO_ARGS__ --ipv6=auto --activate --onboot=yes --hostname=__HOSTNAME__
+network --device=link __BOOTPROTO_ARGS__ --ipv6=auto --activate --onboot=yes --hostname=__HOSTNAME_FQDN__
 url --url="__REPO_URL__"
 # Root locked; admin user in wheel with sudo (same model as Debian kit).
 rootpw --lock
@@ -22,10 +22,14 @@ clearpart --all --initlabel __NO_DISK_LINE__
 # autopart follows the firmware the target booted in: UEFI -> GPT + ESP,
 # BIOS -> MBR. Boot the target in the mode you want (--firmware forces
 # the PXE chainload mode to match).
-# No fixed swap partition: autopart sizes swap from RAM/disk
-# (Anaconda swap suggestion). With --disk, ignoredisk above restricts
-# autopart to that disk; without, it may use any disk.
-autopart --type=plain
+# No fixed swap partition by default: autopart sizes swap from
+# RAM/disk (Anaconda swap suggestion). FILESYSTEM selects
+# --fstype=ext4/xfs or --type=btrfs; SWAP_SIZE adds --noswap and an
+# exact-size swapfile in %post below (none = --noswap only). With
+# --disk, ignoredisk above restricts autopart to that disk; without,
+# it may use any disk. Hostname is host.domain only when DOMAIN is
+# set explicitly, short hostname otherwise.
+autopart __AUTOPART_ARGS__
 bootloader --append="console=tty0" --boot-drive=__TARGET_DISK__ __DISK_LINE__
 bootloader --append="console=tty0" __NO_DISK_LINE__
 reboot
@@ -36,9 +40,24 @@ reboot
 openssh-server
 NetworkManager
 sudo
+__EXTRA_PACKAGES_LINES__ __EXTRA_PACKAGES_LINE__
 %end
 
 %post
+# Exact-size swapfile (SWAP_SIZE MiB; autopart --noswap above). __SWAPFILE_LINE__
+# btrfs needs mkswapfile (NOCOW, uncompressed); other filesystems get __SWAPFILE_LINE__
+# a zero-filled file. fstab entry makes it persistent. __SWAPFILE_LINE__
+if [ ! -e /swapfile ]; then __SWAPFILE_LINE__
+    if [ '__FILESYSTEM__' = btrfs ]; then __SWAPFILE_LINE__
+        btrfs filesystem mkswapfile --size __SWAP_BYTES__ /swapfile __SWAPFILE_LINE__
+    else __SWAPFILE_LINE__
+        dd if=/dev/zero of=/swapfile bs=1M count=__SWAP_SIZE__ status=none __SWAPFILE_LINE__
+        chmod 600 /swapfile __SWAPFILE_LINE__
+        mkswap /swapfile __SWAPFILE_LINE__
+    fi __SWAPFILE_LINE__
+    chcon -t swapfile_t /swapfile 2>/dev/null || restorecon /swapfile 2>/dev/null || true __SWAPFILE_LINE__
+    printf '/swapfile none swap defaults 0 0\n' >> /etc/fstab __SWAPFILE_LINE__
+fi __SWAPFILE_LINE__
 # --ssh-password-auth no: key-only SSH (drop-in; RHEL-family sshd_config
 # includes sshd_config.d). No-op when password auth is left on.
 if [ '__SSH_PASSWORD_AUTH__' = no ]; then
@@ -46,3 +65,4 @@ if [ '__SSH_PASSWORD_AUTH__' = no ]; then
     printf 'PasswordAuthentication no\nPubkeyAuthentication yes\n' > /etc/ssh/sshd_config.d/10-pxe-ssh.conf
 fi
 %end
+

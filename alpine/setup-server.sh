@@ -6,6 +6,13 @@
 #     carry '!' instead of the password hash.
 #   ALLOW_INSTALL=1 install, ERASES TARGET_DISK (switch.sh --disk,
 #     default sda).
+#   Install options (switch.sh, all optional, empty = default):
+#     EXTRA_PACKAGES comma list -> answers apk add; TIMEZONE
+#     (Europe/London); KEYMAP (gb); LOCALE (en_GB.UTF-8, LANG
+#     export only - musl); DOMAIN (lan; resolv.conf search);
+#     SWAP_SIZE (empty = overlay-scaled, none, or MiB; answers
+#     value wins over the overlay); FILESYSTEM ext4 only
+#     (xfs/btrfs refused here as well as in switch.sh).
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -13,6 +20,11 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
 PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
 TARGET_DISK_ENV=${TARGET_DISK:-}
+# Install options: capture before config.env (future-proofing; it
+# does not set these today).
+EXTRA_PACKAGES_ENV=${EXTRA_PACKAGES:-}; TIMEZONE_ENV=${TIMEZONE:-}
+KEYMAP_ENV=${KEYMAP:-}; LOCALE_ENV=${LOCALE:-}; DOMAIN_ENV=${DOMAIN:-}
+SWAP_SIZE_ENV=${SWAP_SIZE:-}; FILESYSTEM_ENV=${FILESYSTEM:-}
 . "$script_dir/config.env"
 # Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
@@ -98,6 +110,42 @@ if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=fal
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
+
+# Install options (env from switch.sh; empty/absent = defaults).
+# Applied to the served answers by the python transform below, which
+# flip-flops cleanly on a kept answers file (set -> unset restores
+# gb / Europe/London / en_GB.UTF-8 / lan / no extras / scaled swap).
+EXTRA_PACKAGES=${EXTRA_PACKAGES_ENV//[[:space:]]/}
+if [ -n "$EXTRA_PACKAGES" ]; then
+    case ",$EXTRA_PACKAGES," in *,,*) die "EXTRA_PACKAGES has an empty item: $EXTRA_PACKAGES_ENV" ;; esac
+    IFS=, read -ra _pkgs <<<"$EXTRA_PACKAGES"
+    for _p in "${_pkgs[@]}"; do
+        case "$_p" in [!A-Za-z0-9]*|*[!A-Za-z0-9+._@-]*) die "bad package name in EXTRA_PACKAGES: $_p" ;; esac
+    done
+    unset _pkgs _p
+fi
+EXTRA_PACKAGES_SPACE=${EXTRA_PACKAGES//,/ }
+TIMEZONE=${TIMEZONE_ENV:-${TIMEZONE:-Europe/London}}
+case "$TIMEZONE" in *[!A-Za-z0-9/_+-]*) die "bad TIMEZONE: $TIMEZONE" ;; esac
+KEYMAP=$(printf '%s' "${KEYMAP_ENV:-gb}" | tr '[:upper:]' '[:lower:]')
+case "$KEYMAP" in *[!a-z0-9_-]*|'') die "bad KEYMAP: $KEYMAP_ENV" ;; esac
+LOCALE=${LOCALE_ENV:-en_GB.UTF-8}
+case "$LOCALE" in *[!A-Za-z0-9_@.-]*|'') die "bad LOCALE: $LOCALE" ;; esac
+DOMAIN=$(printf '%s' "${DOMAIN_ENV:-lan}" | tr '[:upper:]' '[:lower:]')
+case "$DOMAIN" in *[!a-z0-9.-]*|.*|*.|-*|*-|*..*|'') die "bad DOMAIN: $DOMAIN_ENV" ;; esac
+SWAP_SIZE=$SWAP_SIZE_ENV
+case "$SWAP_SIZE" in
+    ''|none) ;;
+    *[!0-9]*) die "SWAP_SIZE must be empty, none or MiB integer (got: $SWAP_SIZE)" ;;
+    *) SWAP_SIZE=$((10#$SWAP_SIZE)); [ "$SWAP_SIZE" -eq 0 ] && SWAP_SIZE=none ;;
+esac
+FILESYSTEM=${FILESYSTEM_ENV:-ext4}
+case "$FILESYSTEM" in
+    ext4) ;;
+    xfs|btrfs) die "FILESYSTEM=$FILESYSTEM not supported for Alpine: this kit's setup-disk layout is ext4 only (use --filesystem ext4, or another OS for $FILESYSTEM)" ;;
+    *) die "FILESYSTEM must be ext4, xfs or btrfs (got: $FILESYSTEM)" ;;
+esac
+echo "Options: timezone=$TIMEZONE locale=$LOCALE keymap=$KEYMAP domain=$DOMAIN filesystem=$FILESYSTEM swap=${SWAP_SIZE:-scaled} extra=${EXTRA_PACKAGES:-none}"
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ./setup-server.sh"
 command -v apt-get >/dev/null || die "this script is for Debian/Ubuntu (apt-get not found)"
@@ -197,6 +245,7 @@ mv "$HTTP_ROOT/alpine.new" "$HTTP_ROOT/alpine"
 rm -rf "$HTTP_ROOT/alpine.old"
 chmod -R a+rX "$HTTP_ROOT/alpine"
 
+
 sed_escape() {
     printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
 }
@@ -268,6 +317,9 @@ for ans in "$HTTP_ROOT"/answers/*.answers; do
     ALLOW_INSTALL="${ALLOW_INSTALL:-0}" \
     TARGET_IP_STATIC="$TARGET_IP_STATIC" TARGET_NETMASK="$TARGET_NETMASK" \
     GATEWAY_IP="$GATEWAY_IP" DNS_IP="$DNS_IP" \
+    PXE_KEYMAP="$KEYMAP" PXE_TIMEZONE="$TIMEZONE" PXE_LOCALE="$LOCALE_ENV" \
+    PXE_DOMAIN="$DOMAIN_ENV" PXE_EXTRA_PACKAGES="$EXTRA_PACKAGES_SPACE" \
+    PXE_SWAP_SIZE="$SWAP_SIZE" \
     python3 - "$ans" <<'PYEOF'
 import os, re, sys
 path = sys.argv[1]
@@ -327,13 +379,41 @@ s, n = re.subn(r"^export ERASE_DISKS=.*$",
                'export ERASE_DISKS="' + disk + '"', s, count=1, flags=re.M)
 if not n:
     s += '\nexport ERASE_DISKS="' + disk + '"\n'
-# Swap: overlay computes a scaled SWAP_SIZE at install time (RAM and
-# disk size) and exports it before setup-alpine; answers only supplies
-# the fallback. Replace any fixed size from an older answers file.
-s, n = re.subn(r"^export SWAP_SIZE=.*$",
-               "export SWAP_SIZE=${SWAP_SIZE:-1024}", s, count=1, flags=re.M)
+# Install options from switch.sh (flip-flop: unset restores the
+# defaults gb / Europe/London / no extras / overlay-scaled swap).
+keymap = os.environ.get("PXE_KEYMAP", "gb")
+s, n = re.subn(r'^KEYMAPOPTS="[^"]*"',
+               'KEYMAPOPTS="' + keymap + ' ' + keymap + '"',
+               s, count=1, flags=re.M)
 if not n:
-    s += "\nexport SWAP_SIZE=${SWAP_SIZE:-1024}\n"
+    s += '\nKEYMAPOPTS="' + keymap + ' ' + keymap + '"\n'
+s, n = re.subn(r'^TIMEZONEOPTS="[^"]*"',
+               'TIMEZONEOPTS="-z ' + os.environ.get("PXE_TIMEZONE", "Europe/London") + '"',
+               s, count=1, flags=re.M)
+if not n:
+    s += '\nTIMEZONEOPTS="-z ' + os.environ.get("PXE_TIMEZONE", "Europe/London") + '"\n'
+# Extra packages: post-install apk-adds $EXTRA_PACKAGES (space list).
+s, n = re.subn(r"^export EXTRA_PACKAGES=.*$",
+               'export EXTRA_PACKAGES="' + os.environ.get("PXE_EXTRA_PACKAGES", "") + '"',
+               s, count=1, flags=re.M)
+if not n:
+    s += '\nexport EXTRA_PACKAGES="' + os.environ.get("PXE_EXTRA_PACKAGES", "") + '"\n'
+# Swap: by default the overlay computes a scaled SWAP_SIZE at install
+# time (RAM and disk size) and exports it before setup-alpine;
+# answers only supplies the fallback (${SWAP_SIZE:-1024} keeps the
+# overlay value). An explicit --swap MiB/none instead writes an
+# unconditional export, which setup-alpine sources after the overlay
+# export, so the answers value wins; unsetting restores the fallback
+# line and with it the scaled size.
+swap_opt = os.environ.get("PXE_SWAP_SIZE", "")
+if swap_opt:
+    swap_line = ("export SWAP_SIZE=" + ("0" if swap_opt == "none" else swap_opt) +
+                 " # pxe-os-switch --swap: overrides overlay scaled size")
+else:
+    swap_line = "export SWAP_SIZE=${SWAP_SIZE:-1024}"
+s, n = re.subn(r"^export SWAP_SIZE=.*$", lambda m: swap_line, s, count=1, flags=re.M)
+if not n:
+    s += "\n" + swap_line + "\n"
 # Post-install interface fix: inject into a kept answers file that
 # predates it (fresh kit answers already contain the block).
 if "PXE_IFACE_FIX" not in s:
@@ -390,10 +470,49 @@ if static_ip:
         s = s.replace("\nPOSTEOF\n", "\n" + dns_line + "POSTEOF\n", 1)
     else:
         sys.exit("no post-install anchor for resolv.conf in " + path)
+# Locale + search domain in post-install (marker block, rewritten
+# every run so set -> unset flip-flops back to en_GB.UTF-8 / lan;
+# injected before POSTEOF on a kept answers file that predates it,
+# which is after the resolv.conf nameserver line above either way).
+locale_block = '''# PXE_LOCALE_DOMAIN_BEGIN: --locale/--domain from pxe-os-switch
+# (defaults en_GB.UTF-8 / lan), rewritten by setup-server.sh on
+# every run. Alpine/musl has no locale-gen and only C/POSIX/C.UTF-8
+# built in: LANG below (login shells) is for programs that honour
+# it; install musl-locales/lang packages via --packages for more.
+mkdir -p "$root/etc/profile.d"
+printf '%s\\n' 'export LANG=__LOCALE__' > "$root/etc/profile.d/10-pxe-locale.sh"
+# Search domain: append, so the static-mode nameserver line above
+# (if any) is kept. In DHCP mode the DHCP client rewrites
+# resolv.conf at boot and may replace or drop this search line.
+if grep -qs '^search ' "$root/etc/resolv.conf"; then
+    sed -i 's/^search .*/search __DOMAIN__/' "$root/etc/resolv.conf"
+else
+    printf 'search __DOMAIN__\\n' >> "$root/etc/resolv.conf"
+fi
+grep -qs '__HOSTNAME__.__DOMAIN__' "$root/etc/hosts" || \\
+    printf '127.0.1.1 %s.%s %s\\n' '__HOSTNAME__' '__DOMAIN__' '__HOSTNAME__' >> "$root/etc/hosts"
+# PXE_LOCALE_DOMAIN_END
+'''.replace("__LOCALE__", os.environ.get("PXE_LOCALE") or "en_GB.UTF-8") \
+   .replace("__DOMAIN__", os.environ.get("PXE_DOMAIN") or "lan") \
+   .replace("__HOSTNAME__", os.environ["HOSTNAME"])
+if not (os.environ.get("PXE_LOCALE") or os.environ.get("PXE_DOMAIN")):
+    # Neither --locale nor --domain given: no block (old behaviour).
+    s = re.sub(r"# PXE_LOCALE_DOMAIN_BEGIN.*?# PXE_LOCALE_DOMAIN_END\n", "", s, count=1, flags=re.S)
+elif "# PXE_LOCALE_DOMAIN_BEGIN" in s:
+    s, n = re.subn(r"# PXE_LOCALE_DOMAIN_BEGIN.*?# PXE_LOCALE_DOMAIN_END\n",
+                   lambda m: locale_block, s, count=1, flags=re.S)
+    if not n:
+        sys.exit("broken PXE_LOCALE_DOMAIN block in " + path)
+elif "\nPOSTEOF\n" in s:
+    s = s.replace("\nPOSTEOF\n", "\n" + locale_block + "POSTEOF\n", 1)
+else:
+    print("WARNING: no post-install hook in " + path +
+          "; cannot inject PXE_LOCALE_DOMAIN (locale/domain not applied)",
+          file=sys.stderr)
 open(path, "w").write(s)
 PYEOF
 done
-echo "Answers: user=$ADMIN_USER, disk=/dev/$TARGET_DISK, $NET_DESC, BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL"
+echo "Answers: user=$ADMIN_USER, disk=/dev/$TARGET_DISK, $NET_DESC, BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL, keymap=$KEYMAP tz=$TIMEZONE locale=$LOCALE domain=$DOMAIN swap=${SWAP_SIZE:-scaled} extra=${EXTRA_PACKAGES:-none}"
 
 log "Building autoinstall overlay"
 stage=$(mktemp -d)

@@ -40,11 +40,18 @@ swap_sectors_for() {
     [ "$s" -gt 4194304 ] && s=4194304
     echo $(( s / 2048 * 2048 ))
 }
-swap_sectors=$(swap_sectors_for "$sectors")
-[ "$swap_sectors" -gt 0 ] || echo "WARNING: disk under 4 GiB; installing without swap"
+# SWAP_SIZE override (sectors, rendered by setup): empty = scaled
+# default above, 0 = none, N = exact MiB*2048.
+if [ -n "__SWAP_SECTORS_OVERRIDE__" ]; then
+    swap_sectors=__SWAP_SECTORS_OVERRIDE__
+else
+    swap_sectors=$(swap_sectors_for "$sectors")
+    [ "$swap_sectors" -gt 0 ] || echo "WARNING: disk under 4 GiB; installing without swap"
+fi
 start=63
 part_size=$((sectors - start))
 root_size=$((part_size - swap_sectors))
+[ "$root_size" -gt 0 ] || die "swap ($swap_sectors sectors) too large for disk $DISK ($sectors sectors)"
 swap_offset=$((start + root_size))
 echo "Disk $DISK: $sectors sectors, root $root_size, swap $swap_sectors"
 status partitioning
@@ -112,15 +119,28 @@ ntpd=YES
 wscons=YES
 savecore=YES
 EOF
-# resolv.conf left to dhcpcd (DNS from DHCP)
-# Static IPv4 (--ip): dhcpcd -6 is IPv6-only, so DNS is written here. __STATIC_LINE__
-printf 'nameserver __DNS_IP__\n' > /mnt/etc/resolv.conf __STATIC_LINE__
+# resolv.conf left to dhcpcd (DNS from DHCP); pin the search domain in
+# dhcpcd.conf so dhcpcd's resolv.conf rewrite keeps it (static
+# domain_search/domain_name override the DHCP-supplied values).
+[ -n '__DOMAIN__' ] && printf 'static domain_search=__DOMAIN__\nstatic domain_name=__DOMAIN__\n' >> /mnt/etc/dhcpcd.conf # __DHCP_LINE__
+# Static IPv4 (--ip): dhcpcd -6 is IPv6-only, so DNS + search are
+# written here directly (and dhcpcd.conf is left alone, above, so its
+# IPv6 hook cannot clobber this file).
+if [ -n '__DOMAIN__' ]; then printf 'search __DOMAIN__\nnameserver __DNS_IP__\n' > /mnt/etc/resolv.conf; else printf 'nameserver __DNS_IP__\n' > /mnt/etc/resolv.conf; fi # __STATIC_LINE__
 # Hostname only if --hostname was given; otherwise dhcpcd/DHCP provides it.
 if [ -n "__HOSTNAME__" ]; then
-    echo "__HOSTNAME__" > /mnt/etc/myname
-    echo "hostname=\"__HOSTNAME__\"" >> /mnt/etc/rc.conf
+    echo "__FQDN__" > /mnt/etc/myname
+    echo "hostname=\"__FQDN__\"" >> /mnt/etc/rc.conf
 fi
 ln -sf /usr/share/zoneinfo/__TIMEZONE__ /mnt/etc/localtime
+# Console keymap: wscons.conf 'encoding' line (gb -> uk; wscons=YES in
+# rc.conf applies it at boot). Appended last so it wins over any
+# uncommented default in the shipped file.
+[ -n '__KEYMAP_ENCODING__' ] && printf 'encoding __KEYMAP_ENCODING__\n' >> /mnt/etc/wscons.conf
+# Locale: LANG for login shells. NetBSD base locale support is
+# limited (no locale generation; many programs ignore LANG and the
+# minimal sets carry few locale files) - this is best-effort only.
+[ -n '__LOCALE__' ] && printf 'LANG=__LOCALE__; export LANG\n' >> /mnt/etc/profile
 
 chroot /mnt useradd -m -G wheel -s /bin/sh __ADMIN_USER__ || die "useradd failed"
 # NetBSD base has no doas/sudo (pkgsrc), so root gets the same password;
@@ -136,6 +156,18 @@ if [ -n '__SSH_PUBKEY__' ]; then
 fi
 if [ '__SSH_PASSWORD_AUTH__' = no ]; then
     printf '\nPasswordAuthentication no\nPubkeyAuthentication yes\n' >> /mnt/etc/ssh/sshd_config
+fi
+
+# Extra pkgsrc binary packages (switch.sh --packages), non-fatal: a
+# bad name or no route to the CDN warns and the install continues.
+# pkg_add runs in the chroot, so it needs the installed resolv.conf:
+# static mode already wrote one; DHCP mode borrows the installer's
+# (dhcpcd rewrites it on first boot anyway).
+if [ -n "__EXTRA_PACKAGES__" ]; then
+    [ -f /mnt/etc/resolv.conf ] || cp /etc/resolv.conf /mnt/etc/resolv.conf 2>/dev/null || true
+    echo "Installing extra packages: __EXTRA_PACKAGES__"
+    chroot /mnt env PKG_PATH=https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/__PKG_ARCH__/__NETBSD_VERSION__/All pkg_add __EXTRA_PACKAGES__ \
+        || echo "WARNING: extra packages failed (PKG_PATH https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/__PKG_ARCH__/__NETBSD_VERSION__/All); install continues - retry with pkg_add after boot"
 fi
 
 # NetBSD native bootloader (MBR -> bootxx_ffsv2 -> /boot), serial+PC console.

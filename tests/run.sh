@@ -87,6 +87,30 @@ refuse "bad --disk path" "--disk must be a disk name" \
     env PXE_PASSWORD=x ./switch.sh debian --user alice --disk ../sda
 refuse "bad --disk for netbsd" "--disk for netbsd must be a native disk name" \
     env PXE_PASSWORD=x ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:ee:ff --disk sda
+refuse "bad --packages" "--packages must be a comma list" \
+    env PXE_PASSWORD='x' ./switch.sh debian --user alice --packages 'htop;rm'
+refuse "bad --timezone" "--timezone" \
+    env PXE_PASSWORD='x' ./switch.sh debian --user alice --timezone Nowhere/Nope
+refuse "bad --keymap" "--keymap must look like" \
+    env PXE_PASSWORD='x' ./switch.sh debian --user alice --keymap 'GB!'
+refuse "bad --locale" "--locale must look like" \
+    env PXE_PASSWORD='x' ./switch.sh debian --user alice --locale english
+refuse "bad --domain" "--domain must be a DNS domain" \
+    env PXE_PASSWORD='x' ./switch.sh debian --user alice --domain 'a..b'
+refuse "bad --swap" "--swap must be a size" \
+    env PXE_PASSWORD='x' ./switch.sh debian --user alice --swap 3X
+refuse "bad --filesystem" "--filesystem must be ext4, xfs or btrfs" \
+    env PXE_PASSWORD='x' ./switch.sh debian --user alice --filesystem zfs
+refuse "netbsd --filesystem xfs" "NetBSD root is FFS only" \
+    env PXE_PASSWORD='x' ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:ee:ff --filesystem xfs
+refuse "openbsd --filesystem btrfs" "OpenBSD root is FFS/UFS only" \
+    env PXE_PASSWORD='x' ./switch.sh openbsd --user alice --mac aa:bb:cc:dd:ee:ff --filesystem btrfs
+refuse "alpine --filesystem xfs" "Alpine setup-disk sys install is ext4 only" \
+    env PXE_PASSWORD='x' ./switch.sh alpine --user alice --filesystem xfs
+refuse "ubuntu --filesystem xfs" "Ubuntu autoinstall direct layout is ext4 only" \
+    env PXE_PASSWORD='x' ./switch.sh ubuntu --user alice --filesystem xfs
+refuse "rocky --filesystem btrfs" "no btrfs support" \
+    env PXE_PASSWORD='x' ./switch.sh rocky --user alice --filesystem btrfs
 refuse "unknown option" "unknown option" \
     env PXE_PASSWORD=testpass ./switch.sh debian --user alice --frobnicate
 

@@ -10,6 +10,14 @@
 #   TARGET_IP_STATIC (+TARGET_PREFIXLEN/GATEWAY_IP/DNS_IP, from
 #     switch.sh --ip): answer.toml [network] source = "from-answer"
 #     with cidr/gateway/dns + NIC filter; empty = "from-dhcp".
+#   Install options (switch.sh, all optional, empty = default):
+#     EXTRA_PACKAGES comma list -> first-boot apt-get install
+#     (non-fatal); TIMEZONE (config.env default); KEYMAP (gb ->
+#     answer keyboard en-gb); LOCALE (en_GB.UTF-8 -> country gb +
+#     first-boot locale-gen); DOMAIN (lan; fqdn host.DOMAIN);
+#     SWAP_SIZE (empty = installer default, none, or MiB ->
+#     lvm.swapsize GiB on ext4/xfs, first-boot swapfile on btrfs);
+#     FILESYSTEM (ext4 default, xfs or btrfs).
 #
 # How it works: proxmox-auto-install-assistant prepare-iso --pxe splits
 # the stock ISO into vmlinuz + initrd.img + a prepared ISO that fetches
@@ -32,11 +40,17 @@ ADMIN_USER_ENV=${ADMIN_USER:-}
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
 PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}
 TARGET_DISK_ENV=${TARGET_DISK:-}; ALLOW_INSTALL_ENV=$ALLOW_INSTALL
+# Install options: capture before config.env (it sets TIMEZONE/FQDN).
+EXTRA_PACKAGES_ENV=${EXTRA_PACKAGES:-}; TIMEZONE_ENV=${TIMEZONE:-}
+KEYMAP_ENV=${KEYMAP:-}; LOCALE_ENV=${LOCALE:-}; DOMAIN_ENV=${DOMAIN:-}
+SWAP_SIZE_ENV=${SWAP_SIZE:-}; FILESYSTEM_ENV=${FILESYSTEM:-}
 . "$script_dir/config.env"
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
-# --hostname (env) wins over config.env default.
-if [ -n "$HOSTNAME_ENV" ]; then HOSTNAME=$HOSTNAME_ENV; FQDN="$HOSTNAME.lan"; fi
+# --hostname (env) wins over config.env default. FQDN is derived
+# from HOSTNAME.DOMAIN in the options block below (config.env's
+# FQDN=proxmox.lan is just that derivation spelled out).
+[ -n "$HOSTNAME_ENV" ] && HOSTNAME=$HOSTNAME_ENV
 # Detected LAN prefix from switch.sh overrides config.env's /24.
 PXE_NETMASK=${PXE_NETMASK_ENV:-$PXE_NETMASK}
 PXE_PREFIXLEN=${PXE_PREFIXLEN_ENV:-${PXE_PREFIXLEN:-}}
@@ -120,6 +134,72 @@ secure_served() { for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_
 # Keep only the newest 3 timestamped backups of a config file.
 prune_baks() { ls -t "$1".bak.* 2>/dev/null | tail -n +4 | while IFS= read -r old; do rm -f "$old"; done || true; }
 
+# Install options (env from switch.sh; empty/absent = defaults, so an
+# all-empty run renders as before: en-gb/gb/host.lan/ext4, no
+# lvm.swapsize line, first-boot extras/locale at their defaults).
+EXTRA_PACKAGES=${EXTRA_PACKAGES_ENV//[[:space:]]/}
+if [ -n "$EXTRA_PACKAGES" ]; then
+    case ",$EXTRA_PACKAGES," in *,,*) die "EXTRA_PACKAGES has an empty item: $EXTRA_PACKAGES_ENV" ;; esac
+    IFS=, read -ra _pkgs <<<"$EXTRA_PACKAGES"
+    for _p in "${_pkgs[@]}"; do
+        case "$_p" in [!A-Za-z0-9]*|*[!A-Za-z0-9+._@-]*) die "bad package name in EXTRA_PACKAGES: $_p" ;; esac
+    done
+    unset _pkgs _p
+fi
+EXTRA_PACKAGES_SPACE=${EXTRA_PACKAGES//,/ }
+TIMEZONE=${TIMEZONE_ENV:-${TIMEZONE:-Europe/London}}
+case "$TIMEZONE" in *[!A-Za-z0-9/_+-]*) die "bad TIMEZONE: $TIMEZONE" ;; esac
+KEYMAP=$(printf '%s' "${KEYMAP_ENV:-gb}" | tr '[:upper:]' '[:lower:]')
+case "$KEYMAP" in *[!a-z0-9_-]*|'') die "bad KEYMAP: $KEYMAP_ENV" ;; esac
+# answer.toml keyboard names (PVE list: de de-ch dk en-gb en-us es fi
+# fr fr-be fr-ca fr-ch hu is it jp lt mk nl no pl pt pt-br se si tr);
+# unmapped values pass through raw for that list (e.g. dk, pt-br).
+case "$KEYMAP" in
+    gb|uk) KEYBOARD=en-gb ;;
+    us) KEYBOARD=en-us ;;
+    *) KEYBOARD=$KEYMAP ;;
+esac
+LOCALE=${LOCALE_ENV:-en_GB.UTF-8}
+case "$LOCALE" in *[!A-Za-z0-9_@.-]*|'') die "bad LOCALE: $LOCALE" ;; esac
+# Country from the locale territory (en_GB.UTF-8 -> gb); anything
+# that is not a 2-letter territory keeps the gb default.
+COUNTRY=gb
+case "$LOCALE" in
+    *_*)
+        _terr=${LOCALE#*_}; _terr=${_terr%%[._@]*}
+        case "$_terr" in [A-Za-z][A-Za-z]) COUNTRY=$(printf '%s' "$_terr" | tr '[:upper:]' '[:lower:]') ;; esac
+        unset _terr ;;
+esac
+DOMAIN=$(printf '%s' "${DOMAIN_ENV:-lan}" | tr '[:upper:]' '[:lower:]')
+case "$DOMAIN" in *[!a-z0-9.-]*|.*|*.|-*|*-|*..*|'') die "bad DOMAIN: $DOMAIN_ENV" ;; esac
+FQDN="$HOSTNAME.$DOMAIN"
+SWAP_SIZE=$SWAP_SIZE_ENV
+case "$SWAP_SIZE" in
+    ''|none) ;;
+    *[!0-9]*) die "SWAP_SIZE must be empty, none or MiB integer (got: $SWAP_SIZE)" ;;
+    *) SWAP_SIZE=$((10#$SWAP_SIZE)); [ "$SWAP_SIZE" -eq 0 ] && SWAP_SIZE=none ;;
+esac
+FILESYSTEM=${FILESYSTEM_ENV:-ext4}
+case "$FILESYSTEM" in ext4|xfs|btrfs) ;; *) die "FILESYSTEM must be ext4, xfs or btrfs (got: $FILESYSTEM)" ;; esac
+# Swap mechanism (PVE answer schema): ext4/xfs take lvm.swapsize in
+# GiB (float; 0 = no swap LV; omitted = RAM clamped to 4-8 GiB, and
+# the installer refuses swapsize > hdsize/8). btrfs has no swapsize
+# key and the installer creates no swap at all, so a MiB size there
+# becomes a first-boot btrfs mkswapfile instead; none/empty need
+# nothing on btrfs. SWAP_GIB empty = omit the lvm.swapsize line.
+SWAP_GIB=
+BTRFS_SWAP_MIB=
+if [ -n "$SWAP_SIZE" ]; then
+    if [ "$FILESYSTEM" = btrfs ]; then
+        [ "$SWAP_SIZE" = none ] || BTRFS_SWAP_MIB=$SWAP_SIZE
+    elif [ "$SWAP_SIZE" = none ]; then
+        SWAP_GIB=0
+    else
+        # MiB -> GiB exactly (n/1024 terminates in decimal).
+        SWAP_GIB=$(awk -v m="$SWAP_SIZE" 'BEGIN { s = sprintf("%.10f", m / 1024); sub(/0+$/, "", s); sub(/\.$/, "", s); print s }')
+    fi
+fi
+echo "Options: timezone=$TIMEZONE locale=$LOCALE country=$COUNTRY keymap=$KEYMAP keyboard=$KEYBOARD domain=$DOMAIN fqdn=$FQDN filesystem=$FILESYSTEM swap=${SWAP_SIZE:-default} extra=${EXTRA_PACKAGES:-none}"
 
 # --ip static IPv4 (env from switch.sh); empty = DHCP as before.
 # TARGET_NETMASK is part of the contract but unused here (CIDR form).
@@ -244,9 +324,12 @@ else
     AUTO_ARG=""
 fi
 
+
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 # Templates may tag lines __STATIC_ONLY__ / __DHCP_ONLY__ ([network]
-# block in answer.toml.in); render keeps one set, drops the other.
+# block in answer.toml.in) and __SWAP_ONLY__ (lvm.swapsize, kept only
+# when SWAP_GIB is set: ext4/xfs with an explicit --swap); render
+# keeps/drops them.
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
@@ -273,9 +356,19 @@ render() {
         -e "s|__TARGET_NETMASK__|$(sed_escape "$TARGET_NETMASK")|g" \
         -e "s|__GATEWAY_IP__|$(sed_escape "$GATEWAY_IP")|g" \
         -e "s|__DNS_IP__|$(sed_escape "$DNS_IP")|g" \
+        -e "s|__EXTRA_PACKAGES__|$(sed_escape "$EXTRA_PACKAGES_SPACE")|g" \
+        -e "s|__KEYBOARD__|$(sed_escape "$KEYBOARD")|g" \
+        -e "s|__COUNTRY__|$(sed_escape "$COUNTRY")|g" \
+        -e "s|__LOCALE__|$(sed_escape "$LOCALE_ENV")|g" \
+        -e "s|__DOMAIN__|$(sed_escape "$DOMAIN")|g" \
+        -e "s|__SWAP_GIB__|$(sed_escape "$SWAP_GIB")|g" \
+        -e "s|__BTRFS_SWAP_MIB__|$(sed_escape "$BTRFS_SWAP_MIB")|g" \
+        -e "s|__FILESYSTEM__|$(sed_escape "$FILESYSTEM")|g" \
         "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi \
              | if [ -n "$TARGET_IP_STATIC" ]; then sed -e '/__DHCP_ONLY__/d' -e 's|__STATIC_ONLY__||g'; \
-               else sed -e '/__STATIC_ONLY__/d' -e 's|__DHCP_ONLY__||g'; fi > "$2"
+               else sed -e '/__STATIC_ONLY__/d' -e 's|__DHCP_ONLY__||g'; fi \
+             | if [ -n "$SWAP_GIB" ]; then sed 's|__SWAP_ONLY__||g'; \
+               else sed '/__SWAP_ONLY__/d'; fi > "$2"
 }
 
 log "Rendering boot script, answer file and configs"

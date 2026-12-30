@@ -33,8 +33,9 @@ How it works:
    `permit persist :wheel` and UK keyboard via the site set,
    Europe/London.
 
-After install, switch back to probe (or disable PXE-first boot):
-with `--install` still armed, a PXE boot reinstalls and erases again.
+After install, switch back to probe yourself: PXE keeps serving
+until you do, and `--install` still armed means a PXE boot
+reinstalls and erases again.
 
 Caveats: not hardware-tested. Default root disk is `sd0`
 (`--disk NAME` to change); multi-disk targets, probe first and
@@ -58,3 +59,18 @@ drops privileges).
 Minimal sets only, sshd enabled at boot with password login for the admin user.
 
 SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).
+
+Options (via switch.sh env; empty = default): `--packages a,b`
+(`pkg_add` in install.site, PKG_PATH
+`https://cdn.openbsd.org/pub/OpenBSD/<version>/packages/<arch>/`;
+failure warns, install continues), `--timezone` (default
+Europe/London), `--keymap` (default gb -> `keyboard.encoding=uk`;
+us/de/fr/... raw), `--locale` (default en_GB.UTF-8, `LANG` in
+/etc/profile; base locale support limited), `--domain` (default
+lan; install.conf hostname host.domain, `search` appended to
+resolv.conf if absent - dhcpleased may overwrite it from DHCP at
+boot - and dnsmasq domain-name), `--swap` (MiB exact or `none`:
+serves a disklabel autopartitioning template mirroring the >10GB
+default layout with swap exact/omitted, referenced from
+install.conf; empty = installer autopartition default untouched).
+`--filesystem` is refused: FFS only.

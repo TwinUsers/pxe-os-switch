@@ -1,4 +1,6 @@
 #cloud-config
+# In probe mode the identity password below is "!" (locked), not the
+# real hash; the real hash is rendered only for --install.
 autoinstall:
   version: 1
   locale: en_GB.UTF-8
@@ -32,6 +34,10 @@ autoinstall:
   storage:
     layout:
       name: direct
+      # --disk only: restrict the direct layout to that disk. Without
+      # --disk there is no match and subiquity picks the disk.
+      match: __DISK_LINE__
+        path: /dev/__TARGET_DISK__ __DISK_LINE__
   packages:
     - openssh-server
   shutdown: reboot

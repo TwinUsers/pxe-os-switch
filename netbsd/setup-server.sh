@@ -6,13 +6,23 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ADMIN_USER_ENV=${ADMIN_USER:-}
 # shellcheck disable=SC1091
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}
+PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
+PXE_SUBNET_ENV=${PXE_SUBNET:-}; TARGET_IP_ENV=${TARGET_IP:-}; TARGET_DISK_ENV=${TARGET_DISK:-}
+ALLOW_INSTALL_ENV=${ALLOW_INSTALL:-}; HOSTNAME_ENV=${HOSTNAME:-}
 . "$script_dir/config.env"
+# Env wins; HOSTNAME_ENV avoids bash's auto-set $HOSTNAME (server name).
+[ -n "$ALLOW_INSTALL_ENV" ] && ALLOW_INSTALL=$ALLOW_INSTALL_ENV
+HOSTNAME=$HOSTNAME_ENV
 # Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
-PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
-# Install-time DHCP lease for the target: .201 in the server subnet.
-TARGET_IP=${TARGET_IP:-$(echo "$PXE_SUBNET" | sed 's/\.0$/.201/')}
+# Detected LAN prefix from switch.sh overrides config.env's /24.
+PXE_NETMASK=${PXE_NETMASK_ENV:-$PXE_NETMASK}
+PXE_PREFIXLEN=${PXE_PREFIXLEN_ENV:-${PXE_PREFIXLEN:-}}
+PXE_SUBNET=${PXE_SUBNET_ENV:-${PXE_SUBNET:-}}
+# Install-time DHCP lease for the target (derived in derive_target_ip
+# below: network+201; TARGET_IP env overrides).
+TARGET_IP=${TARGET_IP_ENV:-${TARGET_IP:-}}
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
 # --ip static IPv4 from switch.sh (empty = DHCP, as before). IPv6 stays
@@ -37,6 +47,18 @@ fi
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
 [ -n "${PASSWORD_HASH_BCRYPT:-}" ] || { echo "ERROR: PASSWORD_HASH_BCRYPT required (use switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
 ADMIN_PASSWORD_HASH=$PASSWORD_HASH_BCRYPT
+# Probe redaction: the real hash is served only in install mode. In
+# probe mode i.sh carries '!' (locked password), so fetching it cannot
+# leak the hash; running it by hand then would create a locked user -
+# use switch.sh --install for a real install.
+case "$ALLOW_INSTALL" in 0|1) ;; *) echo "ERROR: ALLOW_INSTALL must be 0 or 1" >&2; exit 1;; esac
+[ "$ALLOW_INSTALL" = 1 ] || ADMIN_PASSWORD_HASH='!'
+# --disk (TARGET_DISK): native name (wd0/sd0/ld0); empty = i.sh
+# auto-detects the first of sd0/wd0/ld0.
+TARGET_DISK=${TARGET_DISK_ENV:-${TARGET_DISK:-}}
+if [ -n "$TARGET_DISK" ]; then
+    echo "$TARGET_DISK" | grep -qE '^[a-z]+[0-9]+$' || { echo "ERROR: TARGET_DISK must be a native disk name like wd0 or sd0 (got: $TARGET_DISK)" >&2; exit 1; }
+fi
 # --ssh-key / --ssh-password-auth from switch.sh (optional).
 SSH_PUBKEY=${SSH_PUBKEY:-}
 SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-yes}
@@ -48,8 +70,78 @@ if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=fal
 
 # RELEASE env (e.g. 10.1) overrides NETBSD_VERSION from config.env.
 [ -n "${RELEASE:-}" ] && NETBSD_VERSION=$RELEASE
+case "$NETBSD_VERSION" in [0-9]*.[0-9]*) ;; *) echo "ERROR: RELEASE must look like 11.1 (got: $NETBSD_VERSION)" >&2; exit 1;; esac
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
+# LAN prefix helpers: PXE_PREFIXLEN/PXE_NETMASK/PXE_SUBNET from switch.sh
+# (detected from the server interface) override config.env's /24 default.
+valid_ipv4() {
+    echo "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+    local IFS=. o
+    # shellcheck disable=SC2086
+    for o in $1; do [ "$o" -le 255 ] || return 1; done
+}
+ip_int() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (a << 24) | (b << 16) | (c << 8) | d )); }
+int_ip() { echo "$(( ($1 >> 24) & 255 )).$(( ($1 >> 16) & 255 )).$(( ($1 >> 8) & 255 )).$(( $1 & 255 ))"; }
+prefix_to_netmask() {
+    if [ "$1" -eq 0 ]; then echo 0.0.0.0;
+    else int_ip $(( (4294967295 << (32 - $1)) & 4294967295 )); fi
+}
+netmask_to_prefix() {
+    local m inv p=0
+    m=$(ip_int "$1"); inv=$(( (~m) & 4294967295 ))
+    [ $(( inv & (inv + 1) )) -eq 0 ] || return 1
+    while [ "$m" -ne 0 ]; do p=$((p + (m & 1))); m=$((m >> 1)); done
+    echo "$p"
+}
+derive_lan() {
+    valid_ipv4 "$PXE_IP" || die "PXE_IP is not a valid IPv4 address: $PXE_IP"
+    if [ -n "$PXE_PREFIXLEN" ]; then
+        case "$PXE_PREFIXLEN" in *[!0-9]*|'') die "PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" ;; esac
+        PXE_PREFIXLEN=$((10#$PXE_PREFIXLEN))
+        [ "$PXE_PREFIXLEN" -le 32 ] || die "PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)"
+        PXE_NETMASK=$(prefix_to_netmask "$PXE_PREFIXLEN")
+    else
+        valid_ipv4 "$PXE_NETMASK" || die "PXE_NETMASK is not a valid IPv4 netmask: $PXE_NETMASK"
+        PXE_PREFIXLEN=$(netmask_to_prefix "$PXE_NETMASK") || die "PXE_NETMASK is not a contiguous netmask: $PXE_NETMASK"
+    fi
+    if [ -n "$PXE_SUBNET" ]; then
+        valid_ipv4 "$PXE_SUBNET" || die "PXE_SUBNET is not a valid IPv4 address: $PXE_SUBNET"
+    else
+        PXE_SUBNET=$PXE_IP
+    fi
+    PXE_SUBNET=$(int_ip $(( $(ip_int "$PXE_SUBNET") & $(ip_int "$PXE_NETMASK") )))
+}
+# Install-time lease: network+201 when the prefix allows it (<= /24);
+# TARGET_IP env overrides. Collisions with server/gateway/network/
+# broadcast are fatal rather than handing out a broken lease.
+derive_target_ip() {
+    local network broadcast candidate
+    network=$(ip_int "$PXE_SUBNET")
+    broadcast=$(( network | ((~$(ip_int "$PXE_NETMASK")) & 4294967295) ))
+    if [ -z "$TARGET_IP" ]; then
+        if [ "$PXE_PREFIXLEN" -gt 24 ]; then
+            die "LAN prefix /$PXE_PREFIXLEN is too small to derive the install-time lease (network+201); set TARGET_IP=<free address in $PXE_SUBNET/$PXE_PREFIXLEN> in the environment and re-run"
+        fi
+        TARGET_IP=$(int_ip $((network + 201)))
+    fi
+    valid_ipv4 "$TARGET_IP" || die "TARGET_IP is not a valid IPv4 address: $TARGET_IP"
+    candidate=$(ip_int "$TARGET_IP")
+    if [ "$candidate" -le "$network" ] || [ "$candidate" -ge "$broadcast" ]; then
+        die "install-time target IP $TARGET_IP is outside $PXE_SUBNET/$PXE_PREFIXLEN or its network/broadcast address; set TARGET_IP=<free address> in the environment and re-run"
+    fi
+    if [ "$TARGET_IP" = "$PXE_IP" ] || { [ -n "$GATEWAY_IP" ] && [ "$TARGET_IP" = "$GATEWAY_IP" ]; }; then
+        die "install-time target IP $TARGET_IP collides with server/gateway; set TARGET_IP=<free address> in the environment and re-run"
+    fi
+}
+# Served-file permissions: hash-bearing files 0640 root:nginx-user and
+# the HTTP docroot 0750 (after chmod -R a+rX for kernels/sets/TFTP,
+# which dnsmasq's dropped-privilege TFTP needs world-readable).
+NGINX_USER=$(awk '$1=="user"{v=$2; sub(/;$/,"",v); print v; exit}' /etc/nginx/nginx.conf 2>/dev/null); NGINX_USER=${NGINX_USER:-www-data}; id "$NGINX_USER" >/dev/null 2>&1 || NGINX_USER=www-data
+secure_served() { for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_USER" "$f" 2>/dev/null || true; chmod 0640 "$f"; done; chown "root:$NGINX_USER" "$HTTP_ROOT" 2>/dev/null || true; chmod 0750 "$HTTP_ROOT"; }
+# Keep only the newest 3 timestamped backups of a config file.
+prune_baks() { ls -t "$1".bak.* 2>/dev/null | tail -n +4 | while IFS= read -r old; do rm -f "$old"; done || true; }
+
 # Arch: i386 or amd64 (both BIOS PXE via pxeboot_ia32.bin, which NetBSD
 # ships in both release trees; amd64 INSTALL kernel/sets from amd64/).
 ARCH=${ARCH:-i386}
@@ -66,6 +158,8 @@ esac
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
 TARGET_MAC=${TARGET_MAC:-}
 [ -n "$TARGET_MAC" ] || die "TARGET_MAC not set: pass --mac aa:bb:cc:dd:ee:ff to switch.sh (NetBSD dnsmasq serves DHCP only to that MAC)"
+derive_lan
+derive_target_ip
 ip link show dev "$PXE_INTERFACE" >/dev/null 2>&1 || die "interface $PXE_INTERFACE not found"
 ip -4 addr show dev "$PXE_INTERFACE" | grep -qw "$PXE_IP" || \
     die "$PXE_IP is not assigned to $PXE_INTERFACE"
@@ -80,17 +174,32 @@ base="https://cdn.netbsd.org/pub/NetBSD/NetBSD-${NETBSD_VERSION}/$ARCH"
 log "Downloading NetBSD ${NETBSD_VERSION} $ARCH pxeboot, INSTALL kernel and sets"
 curl -fL --retry 3 -o "$TFTP_ROOT/pxeboot_ia32.bin" "$base/installation/misc/pxeboot_ia32.bin"
 curl -fL --retry 3 -o "$TFTP_ROOT/netbsd-INSTALL.gz" "$base/binary/kernel/netbsd-INSTALL.gz"
-curl -fL --retry 3 -o "$HTTP_ROOT/sets/SHA512" "$base/binary/sets/SHA512" || true
+# Sets are SHA512-verified against the release's binary/sets/SHA512
+# (mandatory: a missing sums file or entry is fatal, not skipped).
+curl -fL --retry 3 -o "$HTTP_ROOT/sets/SHA512" "$base/binary/sets/SHA512"
+verify_sha512() { # $1=file $2=sums-file $3=name-in-sums
+    local expected actual
+    expected=$(awk -v f="$3" '$2 == "(" f ")" {print $4}' "$2")
+    [ -n "$expected" ] || die "no SHA512 entry for $3 in $2"
+    actual=$(sha512sum "$1" | awk '{print $1}')
+    [ "$actual" = "$expected" ] || die "SHA512 mismatch for $3"
+    echo "SHA512 ok: $3"
+}
 for set in $NETBSD_SETS; do
     curl -fL --retry 3 -o "$HTTP_ROOT/sets/$set.tgz" "$base/binary/sets/$set.tgz"
-    if [ -f "$HTTP_ROOT/sets/SHA512" ]; then
-        expected=$(awk -v f="$set.tgz" '$2 == "(" f ")" {print $4}' "$HTTP_ROOT/sets/SHA512")
-        if [ -n "$expected" ]; then
-            actual=$(sha512sum "$HTTP_ROOT/sets/$set.tgz" | awk '{print $1}')
-            [ "$actual" = "$expected" ] || die "SHA512 mismatch for $set.tgz"
-            echo "SHA512 ok: $set.tgz"
-        fi
+    verify_sha512 "$HTTP_ROOT/sets/$set.tgz" "$HTTP_ROOT/sets/SHA512" "$set.tgz"
+done
+# Boot files: verify against their directories' SHA512 when the
+# release publishes one; otherwise they are TLS-only (cdn.netbsd.org).
+for spec in "installation/misc pxeboot_ia32.bin" "binary/kernel netbsd-INSTALL.gz"; do
+    set -- $spec
+    sums=$(mktemp)
+    if curl -fsSL --retry 3 -o "$sums" "$base/$1/SHA512" 2>/dev/null && [ -s "$sums" ]; then
+        verify_sha512 "$TFTP_ROOT/$2" "$sums" "$2"
+    else
+        echo "NOTE: no $1/SHA512 published for $NETBSD_VERSION/$ARCH; $2 verified by TLS only"
     fi
+    rm -f "$sums"
 done
 chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
 
@@ -105,6 +214,7 @@ render() {
         -e "s|__HTTP_PORT__|$(sed_escape "$HTTP_PORT")|g" \
         -e "s|__TARGET_MAC__|$(sed_escape "$TARGET_MAC")|g" \
         -e "s|__TARGET_IP__|$(sed_escape "$TARGET_IP")|g" \
+        -e "s|__TARGET_DISK__|$(sed_escape "$TARGET_DISK")|g" \
         -e "s|__GATEWAY_IP__|$(sed_escape "$GATEWAY_IP")|g" \
         -e "s|__DNS_IP__|$(sed_escape "$DNS_IP")|g" \
         -e "s|__TARGET_IP_STATIC__|$(sed_escape "$TARGET_IP_STATIC")|g" \
@@ -131,9 +241,11 @@ render() {
 
 log "Rendering configs and install script"
 render "$script_dir/templates/i.sh.in" "$HTTP_ROOT/i.sh"
-chmod 0644 "$HTTP_ROOT/i.sh"
+chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
+secure_served "$HTTP_ROOT/i.sh"
 mkdir -p /etc/dnsmasq.d
 [ -e /etc/dnsmasq.d/netbsd-pxe.conf ] && cp -a /etc/dnsmasq.d/netbsd-pxe.conf "/etc/dnsmasq.d/netbsd-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+prune_baks /etc/dnsmasq.d/netbsd-pxe.conf
 render "$script_dir/templates/dnsmasq-netbsd-pxe.conf.in" /etc/dnsmasq.d/netbsd-pxe.conf
 if [ -d /etc/nginx/sites-available ]; then
     render "$script_dir/templates/nginx-netbsd-pxe.conf.in" /etc/nginx/sites-available/netbsd-pxe
@@ -179,6 +291,9 @@ Blind install sequence on the target (keyboard only):
   5. Type exactly:
        dhcpcd <iface>;ftp http://$PXE_IP:$HTTP_PORT/i.sh;sh i.sh
      and press Enter.
-With ALLOW_INSTALL=0 that only pings the server (probe, disk untouched).
-Set ALLOW_INSTALL=1 in config.env, rerun this script, repeat to install.
+With ALLOW_INSTALL=0 that only pings the server (probe, disk untouched;
+i.sh then carries a redacted '!' password hash - running it by hand in
+probe mode would create a locked user, so use switch.sh --install).
+Re-run via switch.sh --install (or ALLOW_INSTALL=1) and repeat to install.
+Install disk: ${TARGET_DISK:-first of sd0/wd0/ld0 (auto-detected)}; lease $TARGET_IP on $PXE_SUBNET/$PXE_PREFIXLEN.
 EOF

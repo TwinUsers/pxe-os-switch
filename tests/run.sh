@@ -83,6 +83,10 @@ refuse "netbsd --firmware uefi" "BIOS only" \
     env PXE_PASSWORD=testpass ./switch.sh netbsd --user alice --firmware uefi
 refuse "openbsd without --mac" "needs --mac" \
     env PXE_PASSWORD=testpass ./switch.sh openbsd --user alice
+refuse "bad --disk path" "--disk must be a disk name" \
+    env PXE_PASSWORD=x ./switch.sh debian --user alice --disk ../sda
+refuse "bad --disk for netbsd" "--disk for netbsd must be a native disk name" \
+    env PXE_PASSWORD=x ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:ee:ff --disk sda
 refuse "unknown option" "unknown option" \
     env PXE_PASSWORD=testpass ./switch.sh debian --user alice --frobnicate
 
@@ -97,6 +101,11 @@ errors = []
 # setup-server.sh (mentioned there). '____' is two placeholders back to back.
 for os in oses:
     setup = (root / os / 'setup-server.sh').read_text()
+    # Some placeholders are filled at install time by the served install
+    # script itself (e.g. NixOS __GRUB_CONFIG__/__SWAP_MIB__ in
+    # configuration.nix), so those scripts count as substituters too.
+    for f in (root / os / 'templates').glob('*.sh.in'):
+        setup += f.read_text(errors='ignore')
     placeholders = set()
     for f in (root / os / 'templates').rglob('*'):
         if f.is_file():

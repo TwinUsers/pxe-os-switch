@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Arch Linux unattended install, fetched via archiso `script=` cmdline.
-# ERASES the first disk on the target. Served over plain HTTP on the LAN;
-# contains the admin password hash - LAN only, like the other kits.
+# ERASES TARGET_DISK (switch.sh --disk) or the first non-removable
+# disk. Served over plain HTTP on the LAN; contains the admin
+# password hash in install mode ('!' locked in probe mode) - LAN only.
 set -euo pipefail
 
 SERVER="http://__PXE_IP__:__HTTP_PORT__"
@@ -12,6 +13,8 @@ TIMEZONE="__TIMEZONE__"
 FIRMWARE_REQ="__FIRMWARE__"
 # Static IPv4 (--ip via switch.sh); empty = DHCP. Gateway/DNS are the
 # server's LAN gateway unless switch.sh was told otherwise.
+# --disk target (name without /dev/); empty = first non-removable disk.
+TARGET_DISK="__TARGET_DISK__"
 TARGET_IP_STATIC="__TARGET_IP_STATIC__"
 TARGET_PREFIXLEN="__TARGET_PREFIXLEN__"
 GATEWAY_IP="__GATEWAY_IP__"
@@ -29,12 +32,37 @@ status started
 [ "$(id -u)" -eq 0 ] || die "must run as root (archiso autologin does)"
 command -v pacstrap >/dev/null || die "pacstrap not found - not an archiso live environment?"
 
-# First real disk (sda/nvme0n1/vda...), skipping loop/rom devices.
-DISK_NAME=$(lsblk -dno NAME,TYPE | awk '$2 == "disk" {print $1; exit}')
+# Target disk: --disk if given, else the first NON-removable disk
+# (lsblk TYPE=disk already excludes loop/rom; RM=0 excludes USB/SD).
+# Fall back to any disk only with a loud warning.
+if [ -n "$TARGET_DISK" ]; then
+    DISK_NAME=$TARGET_DISK
+    [ -b "/dev/$DISK_NAME" ] || die "TARGET_DISK /dev/$DISK_NAME is not a block device"
+    [ "$(lsblk -dno TYPE "/dev/$DISK_NAME" 2>/dev/null)" = disk ] || \
+        die "TARGET_DISK /dev/$DISK_NAME is not a whole disk"
+else
+    DISK_NAME=$(lsblk -dno NAME,TYPE,RM | awk '$2 == "disk" && $3 == 0 {print $1; exit}')
+    if [ -z "$DISK_NAME" ]; then
+        DISK_NAME=$(lsblk -dno NAME,TYPE | awk '$2 == "disk" {print $1; exit}')
+        [ -n "$DISK_NAME" ] && \
+            echo "WARNING: no non-removable disk found; falling back to first disk /dev/$DISK_NAME (may be removable/USB)" >&2
+    fi
+fi
 [ -n "$DISK_NAME" ] || die "no disk found"
 DISK="/dev/$DISK_NAME"
 case "$DISK_NAME" in nvme*|mmcblk*) P="${DISK}p" ;; *) P="$DISK" ;; esac
 echo "Installing Arch to $DISK (ERASING it)"
+
+# Swapfile scaled to the disk: min(2 GiB, disk/8); skipped entirely
+# on disks under 4 GiB (root needs the room more than swap does).
+DISK_BYTES=$(blockdev --getsize64 "$DISK")
+SWAP_BYTES=$((DISK_BYTES / 8))
+[ "$SWAP_BYTES" -gt 2147483648 ] && SWAP_BYTES=2147483648
+if [ "$DISK_BYTES" -lt 4294967296 ]; then
+    SWAP_BYTES=0
+    echo "WARNING: disk $DISK is under 4 GiB; skipping swapfile" >&2
+fi
+echo "Disk: $DISK_BYTES bytes, swapfile: $SWAP_BYTES bytes"
 
 # Firmware selection (GRUB either way, GPT both): auto detects from
 # the boot mode; uefi requires an EFI boot, bios forces i386-pc grub.
@@ -70,7 +98,7 @@ fi
 
 status partitioning
 # GPT in both modes: ESP for UEFI, bios_grub partition for BIOS, ext4 root.
-# Swap is a 2 GiB swapfile created after pacstrap.
+# Swap is a scaled swapfile (see SWAP_BYTES above) created after pacstrap.
 if [ "$UEFI" = 1 ]; then
     sfdisk "$DISK" <<EOF
 label: gpt
@@ -102,11 +130,15 @@ pacstrap -K /mnt $PKGS
 
 status configuring
 genfstab -U /mnt >> /mnt/etc/fstab
-# 2 GiB swapfile.
-fallocate -l 2G /mnt/swapfile
-chmod 600 /mnt/swapfile
-mkswap /mnt/swapfile
-echo "/swapfile none swap defaults 0 0" >> /mnt/etc/fstab
+# Scaled swapfile: min(2 GiB, disk/8), skipped if disk < 4 GiB.
+if [ "$SWAP_BYTES" -gt 0 ]; then
+    fallocate -l "$SWAP_BYTES" /mnt/swapfile
+    chmod 600 /mnt/swapfile
+    mkswap /mnt/swapfile
+    echo "/swapfile none swap defaults 0 0" >> /mnt/etc/fstab
+else
+    echo "WARNING: no swapfile (disk under 4 GiB)" >&2
+fi
 
 # Root gets the same password as the admin user (documented in README);
 # sudo via wheel is the normal path.

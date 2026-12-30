@@ -2,6 +2,10 @@
 # Ubuntu PXE install server on Debian: dnsmasq proxyDHCP+TFTP (iPXE),
 # nginx HTTP (kernel/initrd, iPXE script, cloud-init user-data/meta-data).
 # Usage: sudo [ARCH=amd64] [ALLOW_INSTALL=0|1] ./setup-server.sh
+#   ALLOW_INSTALL=0 probe (interactive; served user-data carries '!'
+#     instead of the password hash)
+#   ALLOW_INSTALL=1 autoinstall, ERASES the target disk (TARGET_DISK
+#     from switch.sh --disk; empty = subiquity default, no match)
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # Env overrides config.env for these two.
@@ -10,13 +14,47 @@ ALLOW_INSTALL_ENV=${ALLOW_INSTALL:-}
 ADMIN_USER_ENV=${ADMIN_USER:-}
 # shellcheck disable=SC1091
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
+PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
+TARGET_DISK_ENV=${TARGET_DISK:-}
 . "$script_dir/config.env"
 # Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 # --hostname (env) wins over config.env default.
 [ -n "$HOSTNAME_ENV" ] && HOSTNAME=$HOSTNAME_ENV
-PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+# Detected LAN prefix from switch.sh env wins over config.env's baked
+# PXE_NETMASK=255.255.255.0 and over any /24 subnet derivation.
+[ -n "$PXE_NETMASK_ENV" ] && PXE_NETMASK=$PXE_NETMASK_ENV
+PXE_PREFIXLEN=${PXE_PREFIXLEN_ENV:-${PXE_PREFIXLEN:-}}
+TARGET_DISK=${TARGET_DISK_ENV:-${TARGET_DISK:-}}
+if [ -n "$PXE_PREFIXLEN" ]; then
+    case "$PXE_PREFIXLEN" in *[!0-9]*|'') echo "ERROR: PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" >&2; exit 1;; esac
+    [ "$PXE_PREFIXLEN" -le 32 ] || { echo "ERROR: PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" >&2; exit 1; }
+    if [ -z "$PXE_NETMASK_ENV" ]; then
+        # Env gave the prefix but no netmask: derive it, don't keep /24.
+        if [ "$PXE_PREFIXLEN" -eq 0 ]; then _mask=0; else _mask=$(( (0xffffffff << (32 - PXE_PREFIXLEN)) & 0xffffffff )); fi
+        PXE_NETMASK="$(( (_mask >> 24) & 255 )).$(( (_mask >> 16) & 255 )).$(( (_mask >> 8) & 255 )).$(( _mask & 255 ))"
+        unset _mask
+    fi
+fi
+if [ -n "$PXE_SUBNET_ENV" ]; then
+    PXE_SUBNET=$PXE_SUBNET_ENV
+elif [ -n "$PXE_PREFIXLEN" ] && [ -n "$PXE_IP" ]; then
+    # Derive the subnet from PXE_IP/PXE_PREFIXLEN, not assuming /24.
+    _o1=${PXE_IP%%.*}; _rest=${PXE_IP#*.}; _o2=${_rest%%.*}; _rest=${_rest#*.}; _o3=${_rest%%.*}; _o4=${_rest#*.}
+    _ip=$(( (_o1 << 24) | (_o2 << 16) | (_o3 << 8) | _o4 ))
+    if [ "$PXE_PREFIXLEN" -eq 0 ]; then _mask=0; else _mask=$(( (0xffffffff << (32 - PXE_PREFIXLEN)) & 0xffffffff )); fi
+    _net=$(( _ip & _mask ))
+    PXE_SUBNET="$(( (_net >> 24) & 255 )).$(( (_net >> 16) & 255 )).$(( (_net >> 8) & 255 )).$(( _net & 255 ))"
+    unset _o1 _o2 _o3 _o4 _rest _ip _mask _net
+else
+    PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+fi
+# --disk target (disk name without /dev/); empty keeps the current
+# default (no storage match, subiquity picks the disk).
+if [ -n "$TARGET_DISK" ]; then
+    case "$TARGET_DISK" in *[!a-z0-9]*|[0-9]*) echo "ERROR: TARGET_DISK must be a disk name like sda, nvme0n1 or vda (got: $TARGET_DISK)" >&2; exit 1;; esac
+fi
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
 # --ip static IPv4 from switch.sh (empty = DHCP, as before). IPv6 stays
@@ -43,6 +81,10 @@ fi
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
 [ -n "${PASSWORD_HASH_SHA512:-}" ] || { echo "ERROR: PASSWORD_HASH_SHA512 required (use switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
 ADMIN_PASSWORD_HASH=$PASSWORD_HASH_SHA512
+# Probe redaction at the hash source: unless this is a real install,
+# every rendered config carries '!' (locked) instead of the real hash,
+# so fetching user-data in probe mode does not leak it.
+[ "${ALLOW_INSTALL:-0}" = 1 ] || ADMIN_PASSWORD_HASH='!'
 # --ssh-key / --ssh-password-auth from switch.sh (optional).
 SSH_PUBKEY=${SSH_PUBKEY:-}
 SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-yes}
@@ -53,6 +95,7 @@ fi
 if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=false; fi
 
 # RELEASE env (e.g. 22.04) overrides UBUNTU_VERSION; ISO name derived.
+case "${RELEASE:-$UBUNTU_VERSION}" in [0-9][0-9].[0-9][0-9]) ;; *) echo "ERROR: RELEASE must look like 24.04 (got: ${RELEASE:-})" >&2; exit 1;; esac
 if [ -n "${RELEASE:-}" ] && [ "$RELEASE" != "$UBUNTU_VERSION" ]; then
     UBUNTU_VERSION=$RELEASE
     ISO_URL="https://releases.ubuntu.com/${RELEASE}/ubuntu-${RELEASE}-live-server-amd64.iso"
@@ -95,13 +138,48 @@ done
 
 base="https://releases.ubuntu.com/${UBUNTU_VERSION}/netboot/amd64"
 log "Downloading Ubuntu ${UBUNTU_VERSION} amd64 netboot kernel + initrd"
-curl -fL --retry 3 -o "$HTTP_ROOT/linux" "$base/linux"
-curl -fL --retry 3 -o "$HTTP_ROOT/initrd" "$base/initrd"
+# Checksum status: the loose netboot/amd64/{linux,initrd} have no
+# published SHA256SUMS entry (that dir has no sums file; the release
+# dir SHA256SUMS covers the ISO and the netboot tarball, neither of
+# which setup downloads - the target fetches the ISO itself). So
+# kernel/initrd rely on HTTPS, downloaded to .part and moved into
+# place only when complete. What setup can verify against the
+# release SHA256SUMS is that ISO_URL still names a published ISO
+# (catches a stale point release before the target 404s on it).
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+curl -fL --retry 3 -o "$tmp/SHA256SUMS" \
+    "https://releases.ubuntu.com/${UBUNTU_VERSION}/SHA256SUMS" || \
+    die "could not fetch SHA256SUMS for Ubuntu ${UBUNTU_VERSION}"
+case "$ISO_URL" in
+    "https://releases.ubuntu.com/${UBUNTU_VERSION}/"*)
+        iso_name=${ISO_URL##*/}
+        awk -v n="$iso_name" '{p=$2; sub(/^\*/,"",p); if (p == n) found=1} END {exit !found}' "$tmp/SHA256SUMS" || \
+            die "ISO_URL basename $iso_name is not in https://releases.ubuntu.com/${UBUNTU_VERSION}/SHA256SUMS (stale point release? bump ISO_URL in config.env)"
+        echo "SHA256SUMS lists $iso_name (ISO itself is fetched by the target, not verified here)"
+        ;;
+    *)
+        echo "NOTE: ISO_URL is not on releases.ubuntu.com/${UBUNTU_VERSION}/; skipping SHA256SUMS listing check"
+        ;;
+esac
+for f in linux initrd; do
+    curl -fL --retry 3 -o "$HTTP_ROOT/$f.part" "$base/$f"
+    mv "$HTTP_ROOT/$f.part" "$HTTP_ROOT/$f"
+done
 chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
 
 if [ "$ALLOW_INSTALL" = 1 ]; then AUTOINSTALL=autoinstall; else AUTOINSTALL=""; fi
 
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+# Hash-bearing served files: nginx-only read (0640 root:NGINX_USER),
+# docroot 0750 root:NGINX_USER (leaf only; parents stay traversable).
+# Kernel/initrd/boot.ipxe/meta-data stay 0644, TFTP stays a+rX. No
+# done/ watcher or DAV writes here, so no group-write is needed.
+NGINX_USER=$(awk '$1=="user"{v=$2; sub(/;$/,"",v); print v; exit}' /etc/nginx/nginx.conf 2>/dev/null); NGINX_USER=${NGINX_USER:-www-data}; id "$NGINX_USER" >/dev/null 2>&1 || NGINX_USER=www-data
+secure_served() { # files with password hash: nginx-only read
+    for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_USER" "$f" 2>/dev/null || true; chmod 0640 "$f"; done
+    chown "root:$NGINX_USER" "$HTTP_ROOT" 2>/dev/null || true; chmod 0750 "$HTTP_ROOT"
+}
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
@@ -117,6 +195,7 @@ render() {
         -e "s|__HOSTNAME__|$(sed_escape "$HOSTNAME")|g" \
         -e "s|__ADMIN_USER__|$(sed_escape "$ADMIN_USER")|g" \
         -e "s|__ADMIN_PASSWORD_HASH__|$(sed_escape "$ADMIN_PASSWORD_HASH")|g" \
+        -e "s|__TARGET_DISK__|$(sed_escape "$TARGET_DISK")|g" \
         -e "s|__TIMEZONE__|$(sed_escape "$TIMEZONE")|g" \
         -e "s|__UBUNTU_VERSION__|$(sed_escape "$UBUNTU_VERSION")|g" \
         -e "s|__ISO_URL__|$(sed_escape "$ISO_URL")|g" \
@@ -127,16 +206,22 @@ render() {
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
         "$1" | { if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi; } \
-             | { if [ -n "$TARGET_IP_STATIC" ]; then sed 's| *__STATIC_LINE__||g'; else sed '/__STATIC_LINE__/d'; fi; } > "$2"
+             | { if [ -n "$TARGET_IP_STATIC" ]; then sed 's| *__STATIC_LINE__||g'; else sed '/__STATIC_LINE__/d'; fi; } \
+             | { if [ -n "$TARGET_DISK" ]; then sed 's| *__DISK_LINE__||g'; else sed '/__DISK_LINE__/d'; fi; } > "$2"
 }
 
 log "Rendering configs, iPXE script and cloud-init data"
 render "$script_dir/templates/boot.ipxe.in" "$HTTP_ROOT/boot.ipxe"
 render "$script_dir/templates/user-data.in" "$HTTP_ROOT/user-data"
 render "$script_dir/templates/meta-data.in" "$HTTP_ROOT/meta-data"
-chmod 0644 "$HTTP_ROOT/boot.ipxe" "$HTTP_ROOT/user-data" "$HTTP_ROOT/meta-data"
+chmod 0644 "$HTTP_ROOT/boot.ipxe" "$HTTP_ROOT/meta-data" "$HTTP_ROOT/linux" "$HTTP_ROOT/initrd"
+# After the a+rX above: user-data is the hash-bearing file.
+secure_served "$HTTP_ROOT/user-data"
 mkdir -p /etc/dnsmasq.d
-[ -e /etc/dnsmasq.d/ubuntu-pxe.conf ] && cp -a /etc/dnsmasq.d/ubuntu-pxe.conf "/etc/dnsmasq.d/ubuntu-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+if [ -e /etc/dnsmasq.d/ubuntu-pxe.conf ]; then
+    cp -a /etc/dnsmasq.d/ubuntu-pxe.conf "/etc/dnsmasq.d/ubuntu-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+    ls -t /etc/dnsmasq.d/ubuntu-pxe.conf.bak.* 2>/dev/null | tail -n +4 | while read -r f; do rm -f "$f"; done
+fi
 render "$script_dir/templates/dnsmasq-ubuntu-pxe.conf.in" /etc/dnsmasq.d/ubuntu-pxe.conf
 if [ -d /etc/nginx/sites-available ]; then
     render "$script_dir/templates/nginx-ubuntu-pxe.conf.in" /etc/nginx/sites-available/ubuntu-pxe
@@ -166,7 +251,8 @@ which fetch the server ISO from:
   $ISO_URL
 EOF
 if [ "$ALLOW_INSTALL" = 1 ]; then
-    echo "AUTOINSTALL: unattended, ERASES the target disk, user $ADMIN_USER, $NET_DESC, then reboots."
+    if [ -n "$TARGET_DISK" ]; then disk_desc="/dev/$TARGET_DISK"; else disk_desc="the target disk (subiquity default, no --disk match)"; fi
+    echo "AUTOINSTALL: unattended, ERASES $disk_desc, user $ADMIN_USER, $NET_DESC, then reboots."
         echo "ssh $ADMIN_USER@$SSH_ADDR$SSH_HINT"
 else
     echo "Probe mode: interactive installer, disk untouched until you confirm"

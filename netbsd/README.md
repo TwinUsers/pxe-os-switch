@@ -19,8 +19,11 @@ How it works:
    (or blind: Enter, Enter, `e` Enter, `a` Enter), then type
    `dhcpcd <iface>;ftp http://<server>:8080/i.sh;sh i.sh` and Enter.
    (`ifconfig -l` in the shell lists interfaces, e.g. ex0, wm0, re0.)
-4. `i.sh` partitions the first disk (sd0/wd0/ld0, auto-detected) (MBR, one NetBSD partition, FFSv2 root + 1 GB
-   swap), extracts the sets over HTTP, creates the admin user from
+4. `i.sh` partitions the target disk (`--disk wd0`/`sd0`/... via
+   switch.sh, else the first of sd0/wd0/ld0 auto-detected) (MBR, one
+   NetBSD partition, FFSv2 root + swap scaled to the disk:
+   min(2 GiB, disk/8), no swap under 4 GiB), extracts the sets over
+   HTTP, creates the admin user from
    switch.sh --user/--password (required, no default; bcrypt hash is
    generated at switch time, none baked in), enables sshd/ntpd and
    dhcpcd (DHCP IPv4 + IPv6 autoconfig, DNS from DHCP),
@@ -30,10 +33,27 @@ How it works:
 Bootloader note: this uses NetBSD's native bootblocks, not GRUB.
 GRUB can chainload the NetBSD partition later if you still want it.
 
-Safety: `ALLOW_INSTALL=0` in `config.env` makes `i.sh` ping the server
-and exit without touching the disk — use that as the probe. Set it to 1,
-rerun `setup-server.sh`, and repeat the sequence to really install.
+Safety: probe mode (`ALLOW_INSTALL=0`, the default without
+`--install`) makes `i.sh` ping the server and exit without touching
+the disk. In probe mode the served `i.sh` also carries a redacted
+`!` password hash (locked) instead of the real bcrypt hash — so do
+not try to install by running it by hand in probe mode; that would
+create a locked user. Use `switch.sh netbsd --install ...` for a
+real install, which serves the real hash.
 Watch progress with `journalctl -u dnsmasq -u netbsd-pxe-watcher -f`.
+
+Network/checksums/permissions: the install-time lease is derived
+from the detected LAN prefix (switch.sh passes
+`PXE_PREFIXLEN`/`PXE_NETMASK`/`PXE_SUBNET`, overriding config.env's
+/24 fallback) as network+201 for prefixes up to /24; on a smaller
+subnet (>/24) or if network+201 collides with the server/gateway,
+setup refuses and asks for a `TARGET_IP=<free address>` environment
+override. Sets are SHA512-verified against the release's
+`binary/sets/SHA512` (missing sums/entry is fatal); pxeboot and the
+INSTALL kernel are verified against their directories' `SHA512`
+when the release publishes one, otherwise TLS-only. Served `i.sh`
+is 0640 root:nginx-user under a 0750 docroot; sets/kernels are 0644
+and TFTP is world-readable (dnsmasq drops privileges).
 
 
 After install: SSH to the target's DHCP address (router leases) as the

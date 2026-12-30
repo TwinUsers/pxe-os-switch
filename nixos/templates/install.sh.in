@@ -2,8 +2,10 @@
 # NixOS unattended install, fetched manually in the live environment:
 #   curl http://<server>:8080/install.sh | sudo bash
 # (The netboot image has no script= auto-run hook like archiso.)
-# ERASES the first disk on the target. Served over plain HTTP on the
-# LAN; contains the admin password hash - LAN only, like the other kits.
+# ERASES the target disk: __TARGET_DISK__ if switch.sh --disk was
+# given, else the first non-removable disk. Served over plain HTTP on
+# the LAN; in install mode configuration.nix contains the admin
+# password hash (redacted to '!' in probe) - LAN only.
 set -euo pipefail
 
 SERVER="http://__PXE_IP__:__HTTP_PORT__"
@@ -12,6 +14,7 @@ HOSTNAME="__HOSTNAME__"
 TIMEZONE="__TIMEZONE__"
 FIRMWARE_REQ="__FIRMWARE__"
 ALLOW_INSTALL="__ALLOW_INSTALL__"
+TARGET_DISK="__TARGET_DISK__"
 
 MAC=$(ip -o link show | grep -v ' lo:' | grep -oE 'link/ether [0-9a-f:]{17}' | head -n 1 | cut -d' ' -f2)
 status() {
@@ -36,11 +39,33 @@ status started
 [ "$(id -u)" -eq 0 ] || die "must run as root: curl $SERVER/install.sh | sudo bash"
 command -v nixos-install >/dev/null || die "nixos-install not found - not a NixOS live environment?"
 
-DISK_NAME=$(lsblk -dno NAME,TYPE | awk '$2 == "disk" {print $1; exit}')
-[ -n "$DISK_NAME" ] || die "no disk found"
+if [ -n "$TARGET_DISK" ]; then
+    DISK_NAME=$TARGET_DISK
+    [ -b "/dev/$DISK_NAME" ] || die "--disk $DISK_NAME: /dev/$DISK_NAME is not a block device on this target"
+else
+    # First non-removable disk (RM=0); USB sticks are skipped.
+    DISK_NAME=$(lsblk -dno NAME,TYPE,RM | awk '$2 == "disk" && $3 == 0 {print $1; exit}')
+    [ -n "$DISK_NAME" ] || die "no non-removable disk found; re-run switch.sh with --disk NAME"
+fi
 DISK="/dev/$DISK_NAME"
 case "$DISK_NAME" in nvme*|mmcblk*) P="${DISK}p" ;; *) P="$DISK" ;; esac
 echo "Installing NixOS to $DISK (ERASING it)"
+# Swapfile scales with disk size: min(2 GiB, disk/8); skipped under
+# 4 GiB. Filled into configuration.nix (__SWAP_MIB__) below.
+swap_mib_for() {
+    if [ "$1" -lt 4294967296 ]; then echo 0; return; fi
+    s=$(( $1 / 8 / 1048576 ))
+    [ "$s" -gt 2048 ] && s=2048
+    echo "$s"
+}
+DISK_BYTES=$(lsblk -bdno SIZE "$DISK" | head -n 1)
+case "$DISK_BYTES" in ''|*[!0-9]*) die "cannot read size of $DISK" ;; esac
+SWAP_MIB=$(swap_mib_for "$DISK_BYTES")
+if [ "$SWAP_MIB" -gt 0 ]; then
+    echo "Swapfile: ${SWAP_MIB} MiB"
+else
+    echo "WARNING: disk under 4 GiB; installing without swap"
+fi
 
 if [ -d /sys/firmware/efi ]; then BOOTED_UEFI=1; else BOOTED_UEFI=0; fi
 case "$FIRMWARE_REQ" in
@@ -99,8 +124,12 @@ fi
 curl -fsS "$SERVER/configuration.nix" -o /tmp/configuration.nix.tmpl
 printf '%s\n' "$GRUB_CONFIG" > /tmp/grub-config.txt
 grep -q '__GRUB_CONFIG__' /tmp/configuration.nix.tmpl || die "configuration.nix template broken"
+grep -q '__SWAP_MIB__' /tmp/configuration.nix.tmpl || die "configuration.nix template broken (no __SWAP_MIB__)"
 sed -e '/__GRUB_CONFIG__/r /tmp/grub-config.txt' -e '/__GRUB_CONFIG__/d' \
-    /tmp/configuration.nix.tmpl > /mnt/etc/nixos/configuration.nix
+    /tmp/configuration.nix.tmpl \
+    | if [ "$SWAP_MIB" -gt 0 ]; then sed "s/__SWAP_MIB__/$SWAP_MIB/";
+      else sed 's|.*__SWAP_MIB__.*|  swapDevices = [ ];|'; fi \
+    > /mnt/etc/nixos/configuration.nix
 
 status installing
 nixos-install --root /mnt --no-root-passwd

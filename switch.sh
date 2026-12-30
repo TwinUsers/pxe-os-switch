@@ -4,7 +4,7 @@
 #                          [--arch i386|amd64] [--release X] [--install]
 #                          [--firmware auto|bios|uefi] [--hostname NAME]
 #                          [--ssh-key FILE] [--ssh-password-auth yes|no]
-#                          [--ip A.B.C.D[/NN]]
+#                          [--ip A.B.C.D[/NN]] [--disk NAME]
 #   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk
@@ -19,13 +19,17 @@
 #     ~/.ssh/authorized_keys on every OS.
 #   --ssh-password-auth yes|no: default yes; no = key-only SSH login
 #     (requires --ssh-key, so you cannot lock yourself out).
+#   --disk NAME: target disk to erase/install to (sda, nvme0n1, vda;
+#     NetBSD/OpenBSD native names wd0/sd0). Default per OS - see README.
+#     Kickstart OSes erase ALL disks unless --disk restricts them.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 os=${1:-}; shift || true
 arch=i386; arch_set=0; install=0; release=; mac=; server_ip=; iface=; gateway=; hostname=
-firmware=auto; static_ip=
+firmware=auto; static_ip=; target_disk=
 admin_user=; password=${PXE_PASSWORD:-}; ssh_key_file=; ssh_pubkey=; ssh_password_auth=yes
+unset PXE_PASSWORD  # don't leak plaintext password to setup children
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) arch=${2:?--arch needs i386 or amd64}; arch_set=1; shift 2;;
@@ -41,12 +45,13 @@ while [ $# -gt 0 ]; do
     --ssh-key) ssh_key_file=${2:?--ssh-key needs a public key file}; shift 2;;
     --ssh-password-auth) ssh_password_auth=${2:?--ssh-password-auth needs yes or no}; shift 2;;
     --ip) static_ip=${2:?--ip needs A.B.C.D or A.B.C.D/NN}; shift 2;;
+    --disk) target_disk=${2:?--disk needs a disk name like sda or nvme0n1}; shift 2;;
     --install) install=1; shift;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
 case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--install]" >&2; exit 1;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--install]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -123,6 +128,7 @@ case "$os:$arch" in
   ubuntu:*)  def=24.04;;  arch:*) def=latest;;  fedora:*) def=45;;  rocky:*) def=10;;  alma:*) def=10;;  proxmox:*) def=9.3;;  openbsd:*) def=8.0;;  nixos:*) def=26.11;;  centos:*) def=10;;
 esac
 release=${release:-$def}
+case "$release" in *[!A-Za-z0-9._-]*|'') echo "--release has invalid characters: $release" >&2; exit 1;; esac
 if [ "$os" = alpine ] && [ "$arch" = i386 ]; then
   case "$release" in 3.1[0-8].*|3.[0-9].*) ;;
     *) echo "WARNING: Alpine $release i386 needs SSE2 (3.18.x is the last release without it).";; esac
@@ -145,7 +151,7 @@ if not h or h == "*":
     sys.exit(1)
 print(h)' 2>/dev/null) || hash_bcrypt=
     if [ -z "$hash_bcrypt" ] && command -v htpasswd >/dev/null; then
-      hash_bcrypt=$(htpasswd -bnBC 8 "" "$password" 2>/dev/null | cut -d: -f2) || hash_bcrypt=
+      hash_bcrypt=$(printf %s "$password" | htpasswd -niBC 8 "" 2>/dev/null | cut -d: -f2) || hash_bcrypt=
     fi
     [ -n "$hash_bcrypt" ] || {
       echo "cannot make a bcrypt hash: need python3 with crypt module or htpasswd (apache2-utils)" >&2
@@ -164,7 +170,20 @@ if [ -n "$hostname" ]; then
   echo "$hostname" | grep -qE '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' || { echo "--hostname must be a DNS label: lowercase letters/digits/hyphens, not starting/ending with a hyphen, max 63 chars" >&2; exit 1; }
 fi
 if [ -n "$mac" ]; then
-  echo "$mac" | grep -qiE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || { echo "--mac must look like aa:bb:cc:dd:ee:ff" >&2; exit 1; }
+  mac=$(printf %s "$mac" | tr 'A-F' 'a-f')
+  echo "$mac" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || { echo "--mac must look like aa:bb:cc:dd:ee:ff" >&2; exit 1; }
+fi
+# --disk: target disk name, with or without /dev/ prefix.
+target_disk=${target_disk#/dev/}
+if [ -n "$target_disk" ]; then
+  case "$os" in
+    netbsd|openbsd)
+      echo "$target_disk" | grep -qE '^[a-z]+[0-9]+$' \
+        || { echo "--disk for $os must be a native disk name like wd0 or sd0 (got: $target_disk)" >&2; exit 1; } ;;
+    *)
+      echo "$target_disk" | grep -qE '^[a-z][a-z0-9]*$' \
+        || { echo "--disk must be a disk name like sda, nvme0n1 or vda (got: $target_disk)" >&2; exit 1; } ;;
+  esac
 fi
 # --ip: static IPv4 for the installed system, A.B.C.D or A.B.C.D/NN.
 target_ip_static=; target_prefixlen=; target_netmask=
@@ -195,7 +214,54 @@ iface=${iface:-${PXE_INTERFACE:-$(ip -4 route show default | awk '{print $5; exi
 server_ip=${server_ip:-${PXE_IP:-$(ip -4 -o addr show dev "$iface" | awk '{split($4,a,"/"); print a[1]; exit}')}}
 gateway=${gateway:-${GATEWAY_IP:-$(ip -4 route show default | awk '{print $3; exit}')}}
 [ -n "$iface" ] && [ -n "$server_ip" ] || { echo "could not auto-detect server IP/interface; use --server-ip and --interface" >&2; exit 1; }
-echo "PXE server: $server_ip on $iface (gateway $gateway)"
+for v in "$server_ip" "$gateway"; do
+  [ -z "$v" ] || echo "$v" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || { echo "invalid IPv4 address: $v" >&2; exit 1; }
+done
+case "$iface" in *[!A-Za-z0-9._-]*|'') echo "invalid interface name: $iface" >&2; exit 1;; esac
+if [ -n "$target_ip_static" ]; then
+  [ -n "$gateway" ] || { echo "--ip needs a gateway; none detected, use --gateway" >&2; exit 1; }
+  [ "$target_ip_static" != "$server_ip" ] && [ "$target_ip_static" != "$gateway" ] \
+    || { echo "--ip $target_ip_static collides with the PXE server/gateway address" >&2; exit 1; }
+fi
+# LAN prefix from the interface address (not assumed /24).
+pxe_cidr=$(ip -4 -o addr show dev "$iface" | awk -v ip="$server_ip" '{split($4,a,"/"); if (a[1]==ip) {print $4; exit}}')
+[ -n "$pxe_cidr" ] || pxe_cidr=$(ip -4 -o addr show dev "$iface" | awk '{print $4; exit}')
+pxe_prefixlen=${pxe_cidr##*/}
+case "$pxe_prefixlen" in ''|*[!0-9]*) pxe_prefixlen=24;; esac
+read -r pxe_subnet pxe_netmask <<EOF
+$(python3 -c "import ipaddress,sys; n=ipaddress.IPv4Network(sys.argv[1],strict=False); print(n.network_address, n.netmask)" "$server_ip/$pxe_prefixlen")
+EOF
+echo "PXE server: $server_ip/$pxe_prefixlen on $iface (gateway $gateway, subnet $pxe_subnet)"
+
+# Snapshot current PXE service configs so a failed setup restores the
+# previous working state instead of leaving no PXE at all.
+snap=$(mktemp -d /tmp/pxe-switch-snap.XXXXXX)
+for f in /etc/dnsmasq.d/*-pxe.conf /etc/nginx/sites-enabled/*-pxe /etc/nginx/conf.d/*-pxe.conf; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  mkdir -p "$snap$(dirname "$f")"
+  cp -a "$f" "$snap$f"
+done
+for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos; do
+  systemctl is-enabled "${other}-pxe-watcher" >/dev/null 2>&1 && echo "$other" >> "$snap/watchers-enabled" || true
+done
+restore_snapshot() {
+  echo "==> Setup failed; restoring previous PXE configs" >&2
+  for f in /etc/dnsmasq.d/*-pxe.conf /etc/nginx/sites-enabled/*-pxe /etc/nginx/conf.d/*-pxe.conf; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    rm -f "$f"
+  done
+  if [ -d "$snap/etc" ]; then cp -a "$snap/etc/." /etc/; fi
+  for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos; do
+    if [ -f "$snap/watchers-enabled" ] && grep -qx "$other" "$snap/watchers-enabled"; then
+      systemctl enable --now "${other}-pxe-watcher" >/dev/null 2>&1 || true
+    else
+      systemctl disable --now "${other}-pxe-watcher" >/dev/null 2>&1 || true
+    fi
+  done
+  systemctl restart dnsmasq >/dev/null 2>&1 || true
+  systemctl restart nginx >/dev/null 2>&1 || true
+  rm -rf "$snap"
+}
 echo "==> Disabling other OS PXE configs"
 for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos; do
   [ "$other" = "$os" ] && continue
@@ -205,27 +271,32 @@ for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd 
   systemctl disable --now "${other}-pxe-watcher" >/dev/null 2>&1 || true
 done
 
-# Probe/install flag, in whatever form each kit takes it.
-case "$os" in
-  netbsd) sed -i "s/^ALLOW_INSTALL=.*/ALLOW_INSTALL=$install/" netbsd/config.env;;
-  alpine)
-    sed -i "s/^ALLOW_GENERIC_INSTALL=.*/ALLOW_GENERIC_INSTALL=$install/" \
-        alpine/answers/default.answers
-    rm -f /srv/alpine-pxe/www/answers/default.answers;;
-esac
+# Probe/install flag travels as ALLOW_INSTALL env; setups apply it
+# without mutating kit files or deleting served answers. In probe mode
+# setups redact the password hash in served configs.
 
-echo "==> Setting up $os/$arch release $release PXE server (install=$install, user=$admin_user, firmware=$firmware)"
-ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME=$hostname PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
+echo "==> Setting up $os/$arch release $release PXE server (install=$install, user=$admin_user, firmware=$firmware${target_disk:+, disk=$target_disk})"
+if ! ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME=$hostname PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
+  PXE_PREFIXLEN=$pxe_prefixlen PXE_NETMASK=$pxe_netmask PXE_SUBNET=$pxe_subnet TARGET_DISK=$target_disk \
   ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 FIRMWARE=$firmware \
-  PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth TARGET_IP_STATIC=$target_ip_static TARGET_PREFIXLEN=$target_prefixlen TARGET_NETMASK=$target_netmask "./$os/setup-server.sh"
-
+  PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth TARGET_IP_STATIC=$target_ip_static TARGET_PREFIXLEN=$target_prefixlen TARGET_NETMASK=$target_netmask "./$os/setup-server.sh"; then
+  restore_snapshot
+  echo "switch to $os failed; previous PXE state restored" >&2
+  exit 1
+fi
+rm -rf "$snap"
+# Prune timestamped config backups: keep newest 3 per file.
+for pat in '/etc/dnsmasq.d/*.bak.*' '/etc/nginx/sites-available/*.bak.*' '/etc/nginx/conf.d/*.bak.*'; do
+  # shellcheck disable=SC2086
+  ls -t $pat 2>/dev/null | awk '{f=$0; sub(/\.bak\..*/,"",f); if (++c[f]>3) print}' | while read -r old; do rm -f "$old"; done
+done
 echo
 echo "PXE server now serves: $os/$arch release $release, user=$admin_user${target_ip_static:+, static IP $target_ip_static/$target_prefixlen}${ssh_pubkey:+, ssh key installed} (probe=$([ $install = 1 ] && echo no || echo yes))"
 case "$os" in
   netbsd) echo "Target: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd <iface>; ftp http://$server_ip:8080/i.sh; sh i.sh";;
   alpine) echo "Target: PXE -> iPXE menu auto-starts Alpine $release/$arch installer after 10s.";;
-  debian) echo "Target: PXE -> iPXE -> Debian installer ($([ $arch = i386 ] && echo '12 bookworm' || echo '13 trixie')).";;
-  ubuntu) echo "Target: PXE -> iPXE -> Ubuntu 24.04 installer (needs 2GB+ RAM, fetches ISO).";;
+  debian) echo "Target: PXE -> iPXE -> Debian $release installer.";;
+  ubuntu) echo "Target: PXE -> iPXE -> Ubuntu $release installer (needs 2GB+ RAM, fetches ISO).";;
   arch) echo "Target: PXE -> iPXE -> Arch live env ($release); install script auto-runs only with --install.";;
   fedora) echo "Target: PXE -> iPXE -> Fedora $release Anaconda (needs 2GB+ RAM, packages from Fedora mirror).";;
   rocky) echo "Target: PXE -> iPXE -> Rocky $release Anaconda (2GB+ RAM, packages from Rocky mirrors).";;

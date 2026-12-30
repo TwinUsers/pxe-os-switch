@@ -51,7 +51,9 @@ __STATIC_ONLY__  };
     settings.PasswordAuthentication = __SSH_ALLOW_PW__;
   };
 
-  swapDevices = [ { device = "/swapfile"; size = 2048; } ];
+  # Size (MiB) filled in by install.sh: min(2 GiB, disk/8), or no
+  # swapDevices at all on disks under 4 GiB.
+  swapDevices = [ { device = "/swapfile"; size = __SWAP_MIB__; } ];
 
   # Do not change after install; see configuration.nix(5).
   system.stateVersion = "__STATE_VERSION__";

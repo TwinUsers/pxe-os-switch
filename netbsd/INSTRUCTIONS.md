@@ -97,6 +97,9 @@ journalctl -u dnsmasq -u netbsd-pxe-watcher -f
 4. With `ALLOW_INSTALL=0` the script pings the server and exits:
    `ERROR: probe only...` on the target, and `installer <mac>: started` /
    `failed` in the watcher log. Disk untouched. That proves the whole chain.
+   Note the probe `i.sh` carries a redacted `!` password hash (locked);
+   don't install by running it by hand in probe mode — use
+   `switch.sh --install` (or `ALLOW_INSTALL=1`) so the real hash is served.
 
 If the target doesn't PXE-boot, see Troubleshooting.
 
@@ -111,7 +114,7 @@ sudo ./setup-server.sh
 
 Reboot the target and repeat step 5 exactly. This time `i.sh`:
 
-- partitions the first disk (sd0/wd0/ld0 auto-detected): MBR, one NetBSD partition, FFSv2 root + 1 GB swap
+- partitions the target disk (`--disk` via switch.sh, else first sd0/wd0/ld0 auto-detected): MBR, one NetBSD partition, FFSv2 root + swap scaled to the disk (min(2 GiB, disk/8); no swap under 4 GiB)
 - extracts the sets over HTTP
 - creates the --user admin account (wheel) with your password; root gets the same
   password so `su -` works (no doas/sudo in NetBSD base)

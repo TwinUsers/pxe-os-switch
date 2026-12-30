@@ -11,11 +11,34 @@ sudo ../switch.sh fedora --user alice --install    # unattended, erases disk
 ```
 
 - amd64 only: Fedora dropped i686 after Fedora 30, `--arch i386` refuses.
-- `ALLOW_INSTALL=0` (default): interactive Anaconda, no kickstart,
-  disk untouched.
+- `ALLOW_INSTALL=0` (default, probe): interactive Anaconda, no
+  kickstart passed (`inst.ks` omitted), disk untouched. The served
+  `ks.cfg` has its admin password hash redacted to a `!` placeholder;
+  the real hash is only rendered in install mode.
 - `ALLOW_INSTALL=1`: kickstart (`ks.cfg`) unattended install,
   `clearpart --all` + autopart, minimal environment + openssh-server
   + sudo, then reboot.
+- `--disk NAME` (e.g. `sda`, `nvme0n1`, `vda`; no `/dev/`): kickstart
+  is restricted to that disk (`ignoredisk --only-use=NAME`,
+  `clearpart --all --drives=NAME`, `bootloader --boot-drive=NAME`;
+  autopart follows `ignoredisk`). Without `--disk` the kickstart
+  erases **ALL** disks and setup prints
+  `WARNING: no --disk: kickstart erases ALL disks`.
+- Swap: no fixed-size swap partition; `autopart --type=plain` sizes
+  swap from the target's RAM/disk (Anaconda's swap suggestion).
+- The dnsmasq proxyDHCP range uses the LAN subnet/netmask detected by
+  switch.sh (`PXE_SUBNET`/`PXE_NETMASK`/`PXE_PREFIXLEN` env, which
+  overrides `config.env`), not an assumed /24.
+- Served files: `ks.cfg` is `0640 root:<nginx user>` and the HTTP
+  docroot `0750 root:<nginx user>`; kernel/initrd/`boot.ipxe` stay
+  `0644`, TFTP files world-readable.
+- Installer integrity: the pxeboot `vmlinuz`/`initrd.img` are verified
+  against the sha256 in the install tree's `.treeinfo`
+  (`images/pxeboot/...` entries) before serving; a stale cached copy
+  (point release / rolling compose moved) is re-downloaded, and a
+  mismatch aborts setup. `.treeinfo` is unsigned and fetched from the
+  same TLS mirror, so this catches corruption/stale cache - the trust
+  root is still TLS to the mirror, not a signature.
 
 Installed system: hostname `fedora` (or `--hostname NAME`), the --user admin account in wheel
 (sudo; root locked), Europe/London, gb keymap, DHCP IPv4 + IPv6
@@ -27,8 +50,9 @@ kickstart autopart follows the mode the target booted in (UEFI -> GPT +
 ESP, BIOS -> MBR). Boot the target accordingly.
 
 Caveats: Anaconda wants ~2 GB+ RAM; the target needs internet access to
-reach the Fedora mirror for packages; kickstart is served over plain
-HTTP on the LAN and contains the admin password hash. Render/syntax
+reach the Fedora mirror for packages; in install mode the kickstart is served over plain
+HTTP on the LAN and contains the admin password hash (probe mode:
+hash redacted to `!`, kickstart unused). Render/syntax
 checked, not hardware-tested.
 
 SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).

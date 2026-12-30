@@ -1,14 +1,20 @@
 #!/bin/sh
 # NetBSD unattended install for the target. Runs in the INSTALL ramdisk shell.
-# ERASES the first disk (wd0/sd0/ld0) completely when ALLOW_INSTALL=1.
+# ERASES the target disk completely when ALLOW_INSTALL=1: __TARGET_DISK__
+# if switch.sh --disk was given, else the first of sd0/wd0/ld0.
+# In probe mode (ALLOW_INSTALL=0) the password hash below is redacted
+# to '!' (locked); running this by hand then would create a locked
+# user - use switch.sh --install on the server for a real install.
 set -u
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 SERVER=http://__PXE_IP__:__HTTP_PORT__
 SETS="__NETBSD_SETS__"
-DISK=
-for d in sd0 wd0 ld0; do
-    [ -e /dev/${d}d ] && { DISK=$d; break; }
-done
+DISK="__TARGET_DISK__"
+if [ -z "$DISK" ]; then
+    for d in sd0 wd0 ld0; do
+        [ -e /dev/${d}d ] && { DISK=$d; break; }
+    done
+fi
 IFACE=$(ifconfig -l | tr ' ' '\n' | grep -v '^lo' | head -n 1)
 MAC=$(ifconfig "$IFACE" 2>/dev/null | awk '/address:/ {print $2}')
 
@@ -22,10 +28,20 @@ status started
 [ "__ALLOW_INSTALL__" = 1 ] || die "probe only: ALLOW_INSTALL=0 on the server, disk untouched"
 case "__ADMIN_PASSWORD_HASH__" in *REPLACE_WITH*) die "password hash placeholder still set";; esac
 [ -n "$DISK" ] || die "no disk found (looked for sd0 wd0 ld0)"
+[ -e /dev/${DISK}d ] || die "disk $DISK not found (switch.sh --disk); check dmesg for sd0/wd0/ld0 names"
 
 sectors=$(disklabel $DISK 2>/dev/null | awk '/total sectors:/ {print $3}')
-[ -n "$sectors" ] && [ "$sectors" -gt 8388608 ] || die "disk too small or unreadable: $sectors sectors"
-swap_sectors=2097152          # 1 GB
+case "$sectors" in ''|*[!0-9]*) die "disk $DISK unreadable: no total sectors from disklabel" ;; esac
+[ "$sectors" -gt 2097152 ] || die "disk too small: $sectors sectors (need over 1 GiB)"
+# Swap scales with disk size: min(2 GiB, disk/8); skipped under 4 GiB.
+swap_sectors_for() {
+    if [ "$1" -lt 8388608 ]; then echo 0; return; fi
+    s=$(( $1 / 8 ))
+    [ "$s" -gt 4194304 ] && s=4194304
+    echo $(( s / 2048 * 2048 ))
+}
+swap_sectors=$(swap_sectors_for "$sectors")
+[ "$swap_sectors" -gt 0 ] || echo "WARNING: disk under 4 GiB; installing without swap"
 start=63
 part_size=$((sectors - start))
 root_size=$((part_size - swap_sectors))
@@ -61,7 +77,9 @@ drivedata: 0
 8 partitions:
 #        size    offset     fstype [fsize bsize cpg/sgs]
   a: $root_size $start 4.2BSD 2048 16384 0
-  b: $swap_sectors $swap_offset swap
+EOF
+[ "$swap_sectors" -gt 0 ] && echo "  b: $swap_sectors $swap_offset swap" >> /tmp/label.proto
+cat >> /tmp/label.proto <<EOF
   c: $part_size $start unused 0 0
   d: $sectors 0 unused 0 0
 EOF
@@ -77,12 +95,12 @@ done
 
 status configuring
 cd /mnt/dev && sh MAKEDEV all
-cat > /mnt/etc/fstab <<EOF
-/dev/${DISK}a / ffs rw,log 1 1
-/dev/${DISK}b none swap sw 0 0
-kernfs /kern kernfs rw
-procfs /proc procfs rw
-EOF
+{
+    echo "/dev/${DISK}a / ffs rw,log 1 1"
+    [ "$swap_sectors" -gt 0 ] && echo "/dev/${DISK}b none swap sw 0 0"
+    echo "kernfs /kern kernfs rw"
+    echo "procfs /proc procfs rw"
+} > /mnt/etc/fstab
 cat > /mnt/etc/rc.conf <<EOF
 rc_configured=YES
 dhcpcd=YES   # __NET_COMMENT__

@@ -16,11 +16,17 @@ sudo ../switch.sh proxmox --user alice --install --ip 192.168.1.50/24  # static 
   (An official ARM64 ISO exists since 9.x, but this kit does not wire it
   up — `--arch` only knows i386/amd64.)
 - `ALLOW_INSTALL=0` (default): interactive installer, no
-  `proxmox-start-auto-installer` kernel arg, disk untouched.
-- `ALLOW_INSTALL=1`: automated install from `answer.toml`, ext4 on the
-  first candidate disk (`sda`/`nvme0n1`/`vda`/... — multi-disk target:
-  probe first and check), then reboot. Switch back to probe afterwards
-  or a PXE-first target reinstalls itself.
+  `proxmox-start-auto-installer` kernel arg, disk untouched. The
+  served `answer.toml`/`first-boot.sh` carry a redacted `!`
+  password hash (locked) in probe mode; the real hash is served
+  only with `--install` (answer validation is likewise skipped in
+  probe mode).
+- `ALLOW_INSTALL=1`: automated install from `answer.toml`, ext4 on
+  the disk-list: exactly `["<disk>"]` with `--disk sda`/`nvme0n1`/
+  `vda` via switch.sh, else the candidate list
+  (`sda`/`nvme0n1`/`vda`/`sdb`/`nvme1n1`, first usable wins —
+  multi-disk target: probe first and check), then reboot. Switch
+  back to probe afterwards or a PXE-first target reinstalls itself.
 
 ## How the PXE files are made
 
@@ -30,6 +36,13 @@ the answer file from `http://<server>:8080/answer.toml`. iPXE loads the
 ISO as a second initrd named `proxmox.iso`. Prepared files are cached
 under `/srv/proxmox-pxe/cache/prepared-<release>-<server-ip>/` (the
 answer URL is baked in, so a server IP change reprepares).
+
+The downloaded ISO (fresh or cached) is SHA256-verified against
+the `SHA256SUMS` file Proxmox publishes beside the ISOs before it
+is prepared; a mismatch is fatal. Prepared-file cache hits skip
+the ISO entirely, so files copied in by hand for the ARM-server
+route below are not checksum-verified - verify the ISO on the
+machine that prepares them.
 
 The assistant is an **amd64-only** Debian package from the Proxmox
 repository. On an amd64 Debian server, setup adds the
@@ -48,6 +61,10 @@ first-boot hook additionally creates the `--user` account with the same
 password and sudo. There is no separate root password option.
 
 ## Network
+
+The proxyDHCP range uses the detected LAN prefix (switch.sh
+`PXE_PREFIXLEN`/`PXE_NETMASK`/`PXE_SUBNET`), overriding config.env's
+/24 fallback.
 
 Default: `[network] source = "from-dhcp"` — the installer takes the
 DHCP lease it received and writes it out as the host's **static**
@@ -77,9 +94,11 @@ loaded into RAM as an initrd: some UEFI firmware refuses images that
 large; BIOS mode or more RAM helps.
 
 Caveats: target wants 4 GB+ RAM to install (8 GB+ to run VMs) and
-VT-x/AMD-V; first setup downloads the ~1.8 GB ISO; `answer.toml` and
-`first-boot.sh` are served over plain HTTP on the LAN and contain the
-password hash; enterprise repo is enabled by default in the installed
+VT-x/AMD-V; first setup downloads the ~1.8 GB ISO; in install mode
+`answer.toml` and `first-boot.sh` are served over plain HTTP on the
+LAN and contain the password hash (redacted to `!` in probe; both
+files are 0640 root:nginx-user under a 0750 docroot, kernel/initrd/
+ISO 0644, TFTP world-readable); enterprise repo is enabled by default in the installed
 system (no-subscription repo not configured — add it or a subscription
 before `apt update`). Render/syntax checked, not hardware-tested.
 

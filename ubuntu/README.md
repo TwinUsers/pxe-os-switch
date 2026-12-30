@@ -20,12 +20,31 @@ How it works:
 ```sh
 sudo ../switch.sh ubuntu --user alice             # probe: interactive
 sudo ../switch.sh ubuntu --user alice --install   # autoinstall: erases disk
+sudo ../switch.sh ubuntu --user alice --install --disk nvme0n1  # that disk only
 # direct setup also works but needs ADMIN_USER + PASSWORD_HASH_SHA512 env.
 ```
 
 Probe mode omits `autoinstall` from the kernel cmdline, so the installer
-is interactive and the disk is untouched until confirmed there.
-Autoinstall mode is fully unattended whole-disk install.
+is interactive and the disk is untouched until confirmed there. The
+served `user-data` carries `"!"` (locked) instead of the real password
+hash in probe mode; the real hash is rendered only with `--install`.
+Autoinstall mode is fully unattended whole-disk install. `--disk NAME`
+adds a subiquity storage `match: path: /dev/<disk>` to the direct
+layout; without `--disk` there is no match and subiquity picks the
+disk, as before.
+
+Checksums: setup downloads only the loose netboot `linux`/`initrd`,
+which have no published `SHA256SUMS` entry (the release-dir
+`SHA256SUMS` covers the ISO and netboot tarball; the target fetches
+the ISO itself), so those rely on HTTPS (`.part` + move into place).
+Setup does fetch the release `SHA256SUMS` and refuses to run if
+`ISO_URL` (when on releases.ubuntu.com) names an ISO that is no
+longer listed there — bump the point release in `config.env`.
+
+Permissions: `user-data` (hash-bearing) is `0640 root:<nginx user>`
+and the HTTP docroot `0750 root:<nginx user>`; kernel, initrd,
+`boot.ipxe` and `meta-data` stay `0644`, TFTP `a+rX`. Still plain
+HTTP on the LAN in install mode — LAN only.
 
 Installed system: hostname `ubuntu` (or `--hostname NAME`), the --user admin account,
 Europe/London, gb keyboard, DHCP IPv4 + IPv6 (netplan dhcp4/dhcp6,

@@ -4,8 +4,10 @@
 # the environment (parent switch script).
 #   ARCH=i386  -> Debian 12 bookworm (last i386 release)
 #   ARCH=amd64 -> Debian 13 trixie
-#   ALLOW_INSTALL=0 probe (interactive installer, disk untouched)
-#   ALLOW_INSTALL=1 unattended install, ERASES /dev/sda on the target
+#   ALLOW_INSTALL=0 probe (interactive installer, disk untouched;
+#     served preseed.cfg carries '!' instead of the password hash)
+#   ALLOW_INSTALL=1 unattended install, ERASES the target disk
+#     (TARGET_DISK from switch.sh --disk, default sda)
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ARCH=${ARCH:-amd64}
@@ -13,13 +15,47 @@ ALLOW_INSTALL=${ALLOW_INSTALL:-0}
 ADMIN_USER_ENV=${ADMIN_USER:-}
 # shellcheck disable=SC1091
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
+PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
+TARGET_DISK_ENV=${TARGET_DISK:-}
 . "$script_dir/config.env"
 # Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 # --hostname (env) wins over config.env default.
 [ -n "$HOSTNAME_ENV" ] && HOSTNAME=$HOSTNAME_ENV
-PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+# Detected LAN prefix from switch.sh env wins over config.env's baked
+# PXE_NETMASK=255.255.255.0 and over any /24 subnet derivation.
+[ -n "$PXE_NETMASK_ENV" ] && PXE_NETMASK=$PXE_NETMASK_ENV
+PXE_PREFIXLEN=${PXE_PREFIXLEN_ENV:-${PXE_PREFIXLEN:-}}
+TARGET_DISK=${TARGET_DISK_ENV:-${TARGET_DISK:-}}
+if [ -n "$PXE_PREFIXLEN" ]; then
+    case "$PXE_PREFIXLEN" in *[!0-9]*|'') echo "ERROR: PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" >&2; exit 1;; esac
+    [ "$PXE_PREFIXLEN" -le 32 ] || { echo "ERROR: PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" >&2; exit 1; }
+    if [ -z "$PXE_NETMASK_ENV" ]; then
+        # Env gave the prefix but no netmask: derive it, don't keep /24.
+        if [ "$PXE_PREFIXLEN" -eq 0 ]; then _mask=0; else _mask=$(( (0xffffffff << (32 - PXE_PREFIXLEN)) & 0xffffffff )); fi
+        PXE_NETMASK="$(( (_mask >> 24) & 255 )).$(( (_mask >> 16) & 255 )).$(( (_mask >> 8) & 255 )).$(( _mask & 255 ))"
+        unset _mask
+    fi
+fi
+if [ -n "$PXE_SUBNET_ENV" ]; then
+    PXE_SUBNET=$PXE_SUBNET_ENV
+elif [ -n "$PXE_PREFIXLEN" ] && [ -n "$PXE_IP" ]; then
+    # Derive the subnet from PXE_IP/PXE_PREFIXLEN, not assuming /24.
+    _o1=${PXE_IP%%.*}; _rest=${PXE_IP#*.}; _o2=${_rest%%.*}; _rest=${_rest#*.}; _o3=${_rest%%.*}; _o4=${_rest#*.}
+    _ip=$(( (_o1 << 24) | (_o2 << 16) | (_o3 << 8) | _o4 ))
+    if [ "$PXE_PREFIXLEN" -eq 0 ]; then _mask=0; else _mask=$(( (0xffffffff << (32 - PXE_PREFIXLEN)) & 0xffffffff )); fi
+    _net=$(( _ip & _mask ))
+    PXE_SUBNET="$(( (_net >> 24) & 255 )).$(( (_net >> 16) & 255 )).$(( (_net >> 8) & 255 )).$(( _net & 255 ))"
+    unset _o1 _o2 _o3 _o4 _rest _ip _mask _net
+else
+    PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+fi
+# --disk target (disk name without /dev/); default sda as before.
+if [ -n "$TARGET_DISK" ]; then
+    case "$TARGET_DISK" in *[!a-z0-9]*|[0-9]*) echo "ERROR: TARGET_DISK must be a disk name like sda, nvme0n1 or vda (got: $TARGET_DISK)" >&2; exit 1;; esac
+fi
+TARGET_DISK=${TARGET_DISK:-sda}
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
 # --ip static IPv4 from switch.sh (empty = DHCP, as before). IPv6 stays
@@ -41,6 +77,10 @@ fi
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
 [ -n "${PASSWORD_HASH_SHA512:-}" ] || { echo "ERROR: PASSWORD_HASH_SHA512 required (use switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
 ADMIN_PASSWORD_HASH=$PASSWORD_HASH_SHA512
+# Probe redaction at the hash source: unless this is a real install,
+# every rendered config carries '!' (locked) instead of the real hash,
+# so fetching preseed.cfg in probe mode does not leak it.
+[ "$ALLOW_INSTALL" = 1 ] || ADMIN_PASSWORD_HASH='!'
 # --ssh-key / --ssh-password-auth from switch.sh (optional).
 SSH_PUBKEY=${SSH_PUBKEY:-}
 SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-yes}
@@ -102,16 +142,38 @@ mkdir -p "$TFTP_ROOT" "$HTTP_ROOT"
 for f in undionly.kpxe ipxe.efi; do
     [ -f "/usr/lib/ipxe/$f" ] && cp "/usr/lib/ipxe/$f" "$TFTP_ROOT/$f"
 done
-[ -f "$TFTP_ROOT/undionly.kpxe" ] || curl -fL -o "$TFTP_ROOT/undionly.kpxe" https://boot.ipxe.org/undionly.kpxe
-[ -f "$TFTP_ROOT/ipxe.efi" ] || curl -fL -o "$TFTP_ROOT/ipxe.efi" https://boot.ipxe.org/ipxe.efi || true
+[ -s "$TFTP_ROOT/undionly.kpxe" ] || { curl -fL -o "$TFTP_ROOT/undionly.kpxe.part" https://boot.ipxe.org/undionly.kpxe && mv "$TFTP_ROOT/undionly.kpxe.part" "$TFTP_ROOT/undionly.kpxe"; }
+[ -s "$TFTP_ROOT/ipxe.efi" ] || { curl -fL -o "$TFTP_ROOT/ipxe.efi.part" https://boot.ipxe.org/ipxe.efi && mv "$TFTP_ROOT/ipxe.efi.part" "$TFTP_ROOT/ipxe.efi"; } || true
 
 log "Downloading Debian $SUITE $ARCH netboot installer"
+# No cache: download to a temp dir and only install into HTTP_ROOT
+# after checksum verification, so a bad/truncated download never
+# replaces the served kernel/initrd.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl -fL --retry 3 -o "$tmp/netboot.tar.gz" \
-    "https://deb.debian.org/debian/dists/$SUITE/main/installer-$ARCH/current/images/netboot/netboot.tar.gz"
+images_url="https://deb.debian.org/debian/dists/$SUITE/main/installer-$ARCH/current/images"
+curl -fL --retry 3 -o "$tmp/netboot.tar.gz.part" \
+    "$images_url/netboot/netboot.tar.gz"
+mv "$tmp/netboot.tar.gz.part" "$tmp/netboot.tar.gz"
+# SHA256SUMS lives in the images dir (parent of netboot/); fall back to
+# the netboot dir in case upstream moves it. Entries are paths like
+# ./netboot/debian-installer/<arch>/linux - match by suffix.
+curl -fL --retry 3 -o "$tmp/SHA256SUMS" "$images_url/SHA256SUMS" || \
+    curl -fL --retry 3 -o "$tmp/SHA256SUMS" "$images_url/netboot/SHA256SUMS" || \
+    die "could not fetch SHA256SUMS for Debian $SUITE $ARCH netboot"
+verify_sha256() { # $1 = path suffix in SHA256SUMS, $2 = local file
+    _want=$(awk -v suf="$1" '{p=$2; sub(/^\*/,"",p); sub(/^\.\//,"",p); if (p == suf || substr(p, length(p)-length(suf)) == "/" suf) {print $1; exit}}' "$tmp/SHA256SUMS")
+    [ -n "$_want" ] || die "no SHA256SUMS entry for $1; refusing unverified download"
+    printf '%s  %s\n' "$_want" "$2" | sha256sum -c - >/dev/null || \
+        die "SHA256 mismatch for $1; refusing to serve it"
+    echo "SHA256 OK: $1"
+    unset _want
+}
+verify_sha256 "netboot.tar.gz" "$tmp/netboot.tar.gz"
 tar xzf "$tmp/netboot.tar.gz" -C "$tmp" \
     "debian-installer/$ARCH/linux" "debian-installer/$ARCH/initrd.gz"
+verify_sha256 "debian-installer/$ARCH/linux" "$tmp/debian-installer/$ARCH/linux"
+verify_sha256 "debian-installer/$ARCH/initrd.gz" "$tmp/debian-installer/$ARCH/initrd.gz"
 install -m 0644 "$tmp/debian-installer/$ARCH/linux" "$HTTP_ROOT/linux"
 install -m 0644 "$tmp/debian-installer/$ARCH/initrd.gz" "$HTTP_ROOT/initrd.gz"
 
@@ -122,6 +184,15 @@ else
 fi
 
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+# Hash-bearing served files: nginx-only read (0640 root:NGINX_USER),
+# docroot 0750 root:NGINX_USER (leaf only; parents stay traversable).
+# Kernel/initrd/boot.ipxe stay 0644, TFTP stays a+rX. No done/ watcher
+# or DAV writes here, so no group-write is needed.
+NGINX_USER=$(awk '$1=="user"{v=$2; sub(/;$/,"",v); print v; exit}' /etc/nginx/nginx.conf 2>/dev/null); NGINX_USER=${NGINX_USER:-www-data}; id "$NGINX_USER" >/dev/null 2>&1 || NGINX_USER=www-data
+secure_served() { # files with password hash: nginx-only read
+    for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_USER" "$f" 2>/dev/null || true; chmod 0640 "$f"; done
+    chown "root:$NGINX_USER" "$HTTP_ROOT" 2>/dev/null || true; chmod 0750 "$HTTP_ROOT"
+}
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
@@ -136,6 +207,7 @@ render() {
         -e "s|__HOSTNAME__|$(sed_escape "$HOSTNAME")|g" \
         -e "s|__ADMIN_USER__|$(sed_escape "$ADMIN_USER")|g" \
         -e "s|__ADMIN_PASSWORD_HASH__|$(sed_escape "$ADMIN_PASSWORD_HASH")|g" \
+        -e "s|__TARGET_DISK__|$(sed_escape "$TARGET_DISK")|g" \
         -e "s|__TIMEZONE__|$(sed_escape "$TIMEZONE")|g" \
         -e "s|__ARCH__|$(sed_escape "$ARCH")|g" \
         -e "s|__SUITE__|$(sed_escape "$SUITE")|g" \
@@ -161,10 +233,18 @@ assert "__FIRMWARE_PRESEED__" in s
 open(path, "w").write(s.replace("__FIRMWARE_PRESEED__", os.environ["FIRMWARE_PRESEED"]))
 PYEOF
 render "$script_dir/templates/preseed-probe.cfg.in" "$HTTP_ROOT/preseed-probe.cfg"
+chmod 0644 "$HTTP_ROOT/boot.ipxe" "$HTTP_ROOT/preseed-probe.cfg" \
+           "$HTTP_ROOT/linux" "$HTTP_ROOT/initrd.gz"
 chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
+# After the a+rX above: preseed.cfg is the hash-bearing file
+# (preseed-probe.cfg has no hash and stays 0644).
+secure_served "$HTTP_ROOT/preseed.cfg"
 
 mkdir -p /etc/dnsmasq.d
-[ -e /etc/dnsmasq.d/debian-pxe.conf ] && cp -a /etc/dnsmasq.d/debian-pxe.conf "/etc/dnsmasq.d/debian-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+if [ -e /etc/dnsmasq.d/debian-pxe.conf ]; then
+    cp -a /etc/dnsmasq.d/debian-pxe.conf "/etc/dnsmasq.d/debian-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+    ls -t /etc/dnsmasq.d/debian-pxe.conf.bak.* 2>/dev/null | tail -n +4 | while read -r f; do rm -f "$f"; done
+fi
 render "$script_dir/templates/dnsmasq-debian-pxe.conf.in" /etc/dnsmasq.d/debian-pxe.conf
 # Force PXE boot mode to match the forced install mode (explicit only;
 # auto serves both, as before). Wrong-mode PXE gets no bootfile.
@@ -200,7 +280,7 @@ Watch progress: journalctl -u dnsmasq -f; tail -f /var/log/nginx/debian-pxe-acce
 PXE-boot the target. iPXE loads the installer kernel+initrd over HTTP.
 EOF
 if [ "$ALLOW_INSTALL" = 1 ]; then
-    echo "UNATTENDED INSTALL: /dev/sda on the target will be ERASED."
+    echo "UNATTENDED INSTALL: /dev/$TARGET_DISK on the target will be ERASED."
 else
     echo "Probe mode: interactive installer, no partitioning answers. Disk untouched."
 fi

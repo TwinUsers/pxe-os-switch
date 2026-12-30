@@ -107,6 +107,22 @@ log "Target disk: $target_disk (${size_gb} GB, $model)"
 awk -v s="$sectors" 'BEGIN {exit !((s * 512) >= 1000000000)}' || \
     die "target disk is smaller than 1 GB"
 
+# Swap scaled to the machine instead of a fixed size: 2x RAM, clamped
+# to 512-2048 MB and to a quarter of the disk. Exported for
+# setup-disk (via setup-alpine); the answers file only supplies a
+# fallback (${SWAP_SIZE:-1024}) and must not override this.
+mem_mb=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null)
+[ -n "$mem_mb" ] && [ "$mem_mb" -gt 0 ] 2>/dev/null || mem_mb=512
+SWAP_SIZE=$((mem_mb * 2))
+[ "$SWAP_SIZE" -lt 512 ] && SWAP_SIZE=512
+[ "$SWAP_SIZE" -gt 2048 ] && SWAP_SIZE=2048
+disk_mb=$((sectors / 2048))
+swap_cap=$((disk_mb / 4))
+[ "$SWAP_SIZE" -gt "$swap_cap" ] && SWAP_SIZE=$swap_cap
+[ "$SWAP_SIZE" -lt 128 ] && SWAP_SIZE=128
+export SWAP_SIZE
+log "Swap: ${SWAP_SIZE} MB (RAM ${mem_mb} MB, disk ${disk_mb} MB)"
+
 if grep -q '^AUTO_INTERFACE=1' "$answers"; then
     {
         printf '%s\n' ''

@@ -1,5 +1,7 @@
-# AlmaLinux __RELEASE__ kickstart - unattended install, ERASES the first disk.
-# Served over plain HTTP on the LAN; contains the admin password hash.
+# AlmaLinux __RELEASE__ kickstart - unattended install; see ignoredisk/clearpart
+# below for which disk(s) are erased. Served over plain HTTP on the LAN;
+# in install mode it contains the admin password hash (probe mode: the
+# hash is redacted to a ! placeholder and this file is not used).
 text
 lang en_GB.UTF-8
 keyboard --xlayouts='gb'
@@ -17,12 +19,18 @@ firewall --enabled --service=ssh
 selinux --enforcing
 services --enabled="sshd,NetworkManager"
 zerombr
-clearpart --all --initlabel
+ignoredisk --only-use=__TARGET_DISK__ __DISK_LINE__
+clearpart --all --initlabel --drives=__TARGET_DISK__ __DISK_LINE__
+clearpart --all --initlabel __NO_DISK_LINE__
 # autopart follows the firmware the target booted in: UEFI -> GPT + ESP,
 # BIOS -> MBR. Boot the target in the mode you want (--firmware forces
 # the PXE chainload mode to match).
+# No fixed swap partition: autopart sizes swap from RAM/disk
+# (Anaconda swap suggestion). With --disk, ignoredisk above restricts
+# autopart to that disk; without, it may use any disk.
 autopart --type=plain
-bootloader --append="console=tty0"
+bootloader --append="console=tty0" --boot-drive=__TARGET_DISK__ __DISK_LINE__
+bootloader --append="console=tty0" __NO_DISK_LINE__
 reboot
 
 %packages

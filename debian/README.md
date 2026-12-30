@@ -9,15 +9,29 @@ the installer kernel/initrd and preseed over HTTP on port 8080.
 sudo ../switch.sh debian --user alice --arch amd64            # trixie, probe
 sudo ../switch.sh debian --user alice --arch i386             # bookworm, probe
 sudo ../switch.sh debian --user alice --arch i386 --install   # erases /dev/sda
+sudo ../switch.sh debian --user alice --install --disk nvme0n1  # erases /dev/nvme0n1
 # direct setup also works but needs ADMIN_USER + PASSWORD_HASH_SHA512 env.
 ```
 
 - `ARCH=i386` = Debian 12 bookworm, the last release with an i386
   kernel/installer. `ARCH=amd64` = Debian 13 trixie.
 - `ALLOW_INSTALL=0` (default): probe preseed, interactive installer,
-  no partitioning answers, disk untouched.
+  no partitioning answers, disk untouched. The served `preseed.cfg`
+  carries `!` (locked) instead of the real password hash in probe
+  mode; the real hash is rendered only with `--install`.
 - `ALLOW_INSTALL=1`: `auto=true priority=critical`, full unattended
-  install, whole-disk guided partitioning on `/dev/sda`, GRUB to /dev/sda.
+  install, whole-disk guided partitioning, GRUB to the same disk.
+  Disk is `--disk NAME` (e.g. `nvme0n1`, `vda`), default `sda`:
+  preseed `partman-auto/disk` and `grub-installer/bootdev` both point
+  at `/dev/<disk>`. The `atomic` recipe sizes swap from RAM (no fixed
+  swap size in the preseed).
+- Downloads: the netboot tarball and its `linux`/`initrd.gz` are
+  verified against the `SHA256SUMS` in the installer images dir
+  before being served; a mismatch aborts setup.
+- Permissions: `preseed.cfg` (hash-bearing) is `0640 root:<nginx
+  user>` and the HTTP docroot `0750 root:<nginx user>`; kernel,
+  initrd, `boot.ipxe` and the probe preseed stay `0644`, TFTP `a+rX`.
+  Still plain HTTP on the LAN in install mode — LAN only.
 
 Installed system: hostname `debian` (or `--hostname NAME`), the --user admin account (sudo,
 root login disabled), Europe/London, gb keymap, DHCP IPv4 + IPv6

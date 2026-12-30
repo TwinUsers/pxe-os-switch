@@ -6,9 +6,11 @@
 #   ARCH=amd64 only. Official Arch dropped i686 in 2017 (Arch32 is a
 #     separate project and is not supported by this kit).
 #   RELEASE=latest (default) or an ISO version like 2026.12.01.
-#   ALLOW_INSTALL=0 probe: archiso live env boots, disk untouched.
+#   ALLOW_INSTALL=0 probe: archiso live env boots, disk untouched
+#     (served install.sh carries '!' instead of the password hash).
 #   ALLOW_INSTALL=1 unattended install via archiso `script=` cmdline,
-#     ERASES the first disk on the target.
+#     ERASES TARGET_DISK (switch.sh --disk) or, by default, the first
+#     non-removable disk on the target.
 #   TARGET_IP_STATIC (+TARGET_PREFIXLEN/GATEWAY_IP/DNS_IP, from
 #     switch.sh --ip): static IPv4 on the installed system via a
 #     dhcpcd.conf interface block; empty = DHCP. IPv6 RA/DHCPv6 via
@@ -21,13 +23,47 @@ RELEASE=${RELEASE:-latest}
 ADMIN_USER_ENV=${ADMIN_USER:-}
 # shellcheck disable=SC1091
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
+PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
+TARGET_DISK_ENV=${TARGET_DISK:-}
 . "$script_dir/config.env"
 # Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 # --hostname (env) wins over config.env default.
 [ -n "$HOSTNAME_ENV" ] && HOSTNAME=$HOSTNAME_ENV
-PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+# Detected LAN prefix from switch.sh env wins over config.env's baked
+# PXE_NETMASK=255.255.255.0 and over any /24 subnet derivation.
+[ -n "$PXE_NETMASK_ENV" ] && PXE_NETMASK=$PXE_NETMASK_ENV
+PXE_PREFIXLEN=${PXE_PREFIXLEN_ENV:-${PXE_PREFIXLEN:-}}
+TARGET_DISK=${TARGET_DISK_ENV:-${TARGET_DISK:-}}
+if [ -n "$PXE_PREFIXLEN" ]; then
+    case "$PXE_PREFIXLEN" in *[!0-9]*|'') echo "ERROR: PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" >&2; exit 1;; esac
+    [ "$PXE_PREFIXLEN" -le 32 ] || { echo "ERROR: PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" >&2; exit 1; }
+    if [ -z "$PXE_NETMASK_ENV" ]; then
+        # Env gave the prefix but no netmask: derive it, don't keep /24.
+        if [ "$PXE_PREFIXLEN" -eq 0 ]; then _mask=0; else _mask=$(( (0xffffffff << (32 - PXE_PREFIXLEN)) & 0xffffffff )); fi
+        PXE_NETMASK="$(( (_mask >> 24) & 255 )).$(( (_mask >> 16) & 255 )).$(( (_mask >> 8) & 255 )).$(( _mask & 255 ))"
+        unset _mask
+    fi
+fi
+if [ -n "$PXE_SUBNET_ENV" ]; then
+    PXE_SUBNET=$PXE_SUBNET_ENV
+elif [ -n "$PXE_PREFIXLEN" ] && [ -n "$PXE_IP" ]; then
+    # Derive the subnet from PXE_IP/PXE_PREFIXLEN, not assuming /24.
+    _o1=${PXE_IP%%.*}; _rest=${PXE_IP#*.}; _o2=${_rest%%.*}; _rest=${_rest#*.}; _o3=${_rest%%.*}; _o4=${_rest#*.}
+    _ip=$(( (_o1 << 24) | (_o2 << 16) | (_o3 << 8) | _o4 ))
+    if [ "$PXE_PREFIXLEN" -eq 0 ]; then _mask=0; else _mask=$(( (0xffffffff << (32 - PXE_PREFIXLEN)) & 0xffffffff )); fi
+    _net=$(( _ip & _mask ))
+    PXE_SUBNET="$(( (_net >> 24) & 255 )).$(( (_net >> 16) & 255 )).$(( (_net >> 8) & 255 )).$(( _net & 255 ))"
+    unset _o1 _o2 _o3 _o4 _rest _ip _mask _net
+else
+    PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+fi
+# --disk target (disk name without /dev/); empty = install.sh picks
+# the first non-removable disk.
+if [ -n "$TARGET_DISK" ]; then
+    case "$TARGET_DISK" in *[!a-z0-9]*|[0-9]*) echo "ERROR: TARGET_DISK must be a disk name like sda, nvme0n1 or vda (got: $TARGET_DISK)" >&2; exit 1;; esac
+fi
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
 [ -n "$PXE_IP" ] && [ -n "$PXE_INTERFACE" ] || { echo "ERROR: PXE_IP/PXE_INTERFACE not set - run via switch.sh (auto-detects) or set both in env" >&2; exit 1; }
@@ -36,6 +72,10 @@ DNS_IP=${DNS_IP:-$GATEWAY_IP}
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
 [ -n "${PASSWORD_HASH_SHA512:-}" ] || { echo "ERROR: PASSWORD_HASH_SHA512 required (use switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
 ADMIN_PASSWORD_HASH=$PASSWORD_HASH_SHA512
+# Probe redaction at the hash source: unless this is a real install,
+# every rendered config carries '!' (locked) instead of the real hash,
+# so fetching install.sh in probe mode does not leak it.
+[ "$ALLOW_INSTALL" = 1 ] || ADMIN_PASSWORD_HASH='!'
 # --ssh-key / --ssh-password-auth from switch.sh (optional).
 SSH_PUBKEY=${SSH_PUBKEY:-}
 SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-yes}
@@ -95,8 +135,8 @@ mkdir -p "$TFTP_ROOT" "$HTTP_ROOT/arch/boot/x86_64" "$HTTP_ROOT/arch/x86_64" \
 for f in undionly.kpxe ipxe.efi; do
     [ -f "/usr/lib/ipxe/$f" ] && cp "/usr/lib/ipxe/$f" "$TFTP_ROOT/$f"
 done
-[ -f "$TFTP_ROOT/undionly.kpxe" ] || curl -fL -o "$TFTP_ROOT/undionly.kpxe" https://boot.ipxe.org/undionly.kpxe
-[ -f "$TFTP_ROOT/ipxe.efi" ] || curl -fL -o "$TFTP_ROOT/ipxe.efi" https://boot.ipxe.org/ipxe.efi || true
+[ -s "$TFTP_ROOT/undionly.kpxe" ] || { curl -fL -o "$TFTP_ROOT/undionly.kpxe.part" https://boot.ipxe.org/undionly.kpxe && mv "$TFTP_ROOT/undionly.kpxe.part" "$TFTP_ROOT/undionly.kpxe"; }
+[ -s "$TFTP_ROOT/ipxe.efi" ] || { curl -fL -o "$TFTP_ROOT/ipxe.efi.part" https://boot.ipxe.org/ipxe.efi && mv "$TFTP_ROOT/ipxe.efi.part" "$TFTP_ROOT/ipxe.efi"; } || true
 
 # Arch ISO is ~1.3 GB; cache it so re-runs/switches don't re-download.
 ISO_FILE="$CACHE_ROOT/archlinux-$RELEASE-x86_64.iso"
@@ -121,6 +161,8 @@ bsdtar -xf "$ISO_FILE" -C "$HTTP_ROOT" \
 
 # checksum=y + cms_verify=y: we serve airootfs.sha512 and the CMS
 # signature extracted from the ISO, so the live env verifies itself.
+# (The ISO download itself is HTTPS-only, cached via .part+mv above;
+# the sha512+CMS check is what verifies the served airootfs.)
 KERNEL_ARGS="archisobasedir=arch archiso_http_srv=http://$PXE_IP:$HTTP_PORT/ ip=dhcp checksum=y cms_verify=y"
 if [ "$ALLOW_INSTALL" = 1 ]; then
     # archiso's .automated_script.sh fetches and runs script= on login.
@@ -128,6 +170,17 @@ if [ "$ALLOW_INSTALL" = 1 ]; then
 fi
 
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+# Hash-bearing served files: nginx-only read (0640 root:NGINX_USER),
+# docroot 0750 root:NGINX_USER (leaf only; parents stay traversable).
+# Kernel/initramfs/airootfs/boot.ipxe stay 0644/a+rX, TFTP stays a+rX.
+# The done/ watcher runs as root (systemd unit has no User=) and
+# nginx only reads done/<mac> markers (status location returns 204,
+# no DAV), so docroot 0750 needs no group-write.
+NGINX_USER=$(awk '$1=="user"{v=$2; sub(/;$/,"",v); print v; exit}' /etc/nginx/nginx.conf 2>/dev/null); NGINX_USER=${NGINX_USER:-www-data}; id "$NGINX_USER" >/dev/null 2>&1 || NGINX_USER=www-data
+secure_served() { # files with password hash: nginx-only read
+    for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_USER" "$f" 2>/dev/null || true; chmod 0640 "$f"; done
+    chown "root:$NGINX_USER" "$HTTP_ROOT" 2>/dev/null || true; chmod 0750 "$HTTP_ROOT"
+}
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
@@ -138,6 +191,7 @@ render() {
         -e "s|__HOSTNAME__|$(sed_escape "$HOSTNAME")|g" \
         -e "s|__ADMIN_USER__|$(sed_escape "$ADMIN_USER")|g" \
         -e "s|__ADMIN_PASSWORD_HASH__|$(sed_escape "$ADMIN_PASSWORD_HASH")|g" \
+        -e "s|__TARGET_DISK__|$(sed_escape "$TARGET_DISK")|g" \
         -e "s|__TIMEZONE__|$(sed_escape "$TIMEZONE")|g" \
         -e "s|__ARCH__|$(sed_escape "$ARCH")|g" \
         -e "s|__RELEASE__|$(sed_escape "$RELEASE")|g" \
@@ -160,11 +214,16 @@ render() {
 log "Rendering boot script, install script and configs"
 render "$script_dir/templates/boot.ipxe.in" "$HTTP_ROOT/boot.ipxe"
 render "$script_dir/templates/install.sh.in" "$HTTP_ROOT/install.sh"
-chmod 0644 "$HTTP_ROOT/boot.ipxe" "$HTTP_ROOT/install.sh"
+chmod 0644 "$HTTP_ROOT/boot.ipxe"
 chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
+# After the a+rX above: install.sh is the hash-bearing file.
+secure_served "$HTTP_ROOT/install.sh"
 
 mkdir -p /etc/dnsmasq.d
-[ -e /etc/dnsmasq.d/arch-pxe.conf ] && cp -a /etc/dnsmasq.d/arch-pxe.conf "/etc/dnsmasq.d/arch-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+if [ -e /etc/dnsmasq.d/arch-pxe.conf ]; then
+    cp -a /etc/dnsmasq.d/arch-pxe.conf "/etc/dnsmasq.d/arch-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+    ls -t /etc/dnsmasq.d/arch-pxe.conf.bak.* 2>/dev/null | tail -n +4 | while read -r f; do rm -f "$f"; done
+fi
 render "$script_dir/templates/dnsmasq-arch-pxe.conf.in" /etc/dnsmasq.d/arch-pxe.conf
 # Force PXE boot mode when firmware is forced.
 # auto serves both, as before. Wrong-mode PXE gets no bootfile.
@@ -203,6 +262,9 @@ nginx -t
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
     ufw allow 67/udp; ufw allow 69/udp; ufw allow 4011/udp; ufw allow "$HTTP_PORT/tcp"
 fi
+if [ "${ALLOW_INSTALL:-0}" = 1 ] && ls "$HTTP_ROOT"/done/* >/dev/null 2>&1; then
+    echo "WARNING: done markers exist in $HTTP_ROOT/done - those MACs will boot local disk, not reinstall. Delete the marker to reinstall."
+fi
 systemctl enable dnsmasq nginx arch-pxe-watcher >/dev/null
 systemctl restart dnsmasq nginx arch-pxe-watcher
 
@@ -216,7 +278,8 @@ PXE-boot the target. iPXE loads the archiso kernel/initramfs over HTTP;
 the live env then downloads airootfs (~1.1 GB) into RAM - needs 2 GB+ RAM.
 EOF
 if [ "$ALLOW_INSTALL" = 1 ]; then
-    echo "UNATTENDED INSTALL: first disk on the target will be ERASED (pacstrap needs internet on target)."
+    if [ -n "$TARGET_DISK" ]; then disk_desc="/dev/$TARGET_DISK"; else disk_desc="first non-removable disk"; fi
+    echo "UNATTENDED INSTALL: $disk_desc on the target will be ERASED (pacstrap needs internet on target)."
 else
     echo "Probe mode: archiso live shell, no install script. Disk untouched."
 fi

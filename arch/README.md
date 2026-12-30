@@ -8,7 +8,8 @@ kernel/initramfs over HTTP on port 8080, and the live env downloads
 ```sh
 # via switch.sh (sets user/password hash for you):
 sudo ../switch.sh arch --user alice --arch amd64            # latest ISO, probe
-sudo ../switch.sh arch --user alice --arch amd64 --install  # erases first disk
+sudo ../switch.sh arch --user alice --arch amd64 --install  # erases first non-removable disk
+sudo ../switch.sh arch --user alice --install --disk nvme0n1  # erases /dev/nvme0n1
 sudo ../switch.sh arch --user alice --release 2026.12.01    # pinned ISO
 sudo ../switch.sh arch --user alice --install --ip 192.168.1.50/24  # static IPv4
 # direct setup also works but needs ADMIN_USER + PASSWORD_HASH_SHA512 env.
@@ -20,11 +21,17 @@ sudo ../switch.sh arch --user alice --install --ip 192.168.1.50/24  # static IPv
   geo.mirror.pkgbuild.com. The ~1.3 GB ISO is cached in
   `/srv/arch-pxe/cache/` so re-runs don't re-download it.
 - `ALLOW_INSTALL=0` (default): probe. Live shell boots, no install
-  script, disk untouched.
+  script on the cmdline, disk untouched. The served `install.sh`
+  carries `!` (locked) instead of the real password hash in probe
+  mode; the real hash is rendered only with `--install`.
 - `ALLOW_INSTALL=1`: kernel cmdline gets
   `script=http://<server>:8080/install.sh`; archiso's automated-script
-  hook fetches and runs it on login. It **erases the first disk**
-  (sda/nvme0n1/vda...), GPT + ext4 root + 2 GiB swapfile, ESP on UEFI /
+  hook fetches and runs it on login. It **erases `--disk NAME`**, or
+  by default the first **non-removable** disk (`lsblk` `TYPE=disk`,
+  `RM=0`, so loop/rom/USB are skipped; if none is non-removable it
+  falls back to the first disk with a warning). GPT + ext4 root +
+  scaled swapfile (`min(2 GiB, disk/8)`, skipped with a warning on
+  disks under 4 GiB), ESP on UEFI /
   bios_grub partition on BIOS, `pacstrap base linux linux-firmware grub
   dhcpcd openssh sudo` (+efibootmgr on UEFI), GRUB either way. Status
   pings (`started/partitioning/pacstrap/configuring/done/failed`) go to
@@ -52,14 +59,20 @@ Caveats:
   moving parts than preseed/autoinstall.
 - Target needs internet during install (pacstrap downloads packages
   from Arch mirrors) and 2 GB+ RAM (airootfs is copied to RAM).
-- The install script contains the password hash and is served over
-  plain HTTP on the LAN, same as the other kits. LAN only.
+- The install script contains the password hash (install mode only;
+  `!` in probe) and is served over plain HTTP on the LAN, same as
+  the other kits. LAN only. On the server, `install.sh` is
+  `0640 root:<nginx user>` and the HTTP docroot
+  `0750 root:<nginx user>`; kernel/initramfs/airootfs/`boot.ipxe`
+  stay `0644`/`a+rX`, TFTP `a+rX`. The done-marker watcher runs as
+  root and nginx only reads `done/<mac>`, so no group-write is needed.
 - `checksum=y cms_verify=y` are on: the live env verifies airootfs
   against the sha512 + CMS signature extracted from the ISO. If a
   future ISO changes layout (e.g. airootfs.erofs), setup extracts the
   whole `arch/x86_64/` tree either way, but this is unproven.
-- First-disk detection is `lsblk` order; a target with several disks
-  may not pick the one you expect. Probe first and check `lsblk`.
+- Default disk detection is first non-removable disk in `lsblk`
+  order; a target with several internal disks may not pick the one
+  you expect. Probe first, check `lsblk`, and use `--disk` to be sure.
 
 Firmware: `--firmware bios|uefi` via switch.sh forces GRUB i386-pc
 (bios_grub partition) or x86_64-efi (ESP), GPT either way; auto detects

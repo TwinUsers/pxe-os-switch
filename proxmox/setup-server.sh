@@ -4,7 +4,8 @@
 # and ALLOW_INSTALL come from the environment (parent switch script).
 #   ARCH=amd64 only (Proxmox VE has no 32-bit x86 build)
 #   RELEASE=<version> e.g. 9.3-1 or 9.3 (default: current, see switch.sh)
-#   ALLOW_INSTALL=0 probe (interactive installer, disk untouched)
+#   ALLOW_INSTALL=0 probe (interactive installer, disk untouched;
+#     served password hash redacted to '!')
 #   ALLOW_INSTALL=1 automated install via answer.toml, ERASES a disk
 #   TARGET_IP_STATIC (+TARGET_PREFIXLEN/GATEWAY_IP/DNS_IP, from
 #     switch.sh --ip): answer.toml [network] source = "from-answer"
@@ -29,12 +30,18 @@ RELEASE=${RELEASE:-9.3}
 ADMIN_USER_ENV=${ADMIN_USER:-}
 # shellcheck disable=SC1091
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
+PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}
+TARGET_DISK_ENV=${TARGET_DISK:-}; ALLOW_INSTALL_ENV=$ALLOW_INSTALL
 . "$script_dir/config.env"
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 # --hostname (env) wins over config.env default.
 if [ -n "$HOSTNAME_ENV" ]; then HOSTNAME=$HOSTNAME_ENV; FQDN="$HOSTNAME.lan"; fi
-PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+# Detected LAN prefix from switch.sh overrides config.env's /24.
+PXE_NETMASK=${PXE_NETMASK_ENV:-$PXE_NETMASK}
+PXE_PREFIXLEN=${PXE_PREFIXLEN_ENV:-${PXE_PREFIXLEN:-}}
+PXE_SUBNET=${PXE_SUBNET_ENV:-${PXE_SUBNET:-}}
+ALLOW_INSTALL=$ALLOW_INSTALL_ENV
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
 [ -n "$PXE_IP" ] && [ -n "$PXE_INTERFACE" ] || { echo "ERROR: PXE_IP/PXE_INTERFACE not set - run via switch.sh (auto-detects) or set both in env" >&2; exit 1; }
@@ -42,6 +49,19 @@ DNS_IP=${DNS_IP:-$GATEWAY_IP}
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
 [ -n "${PASSWORD_HASH_SHA512:-}" ] || { echo "ERROR: PASSWORD_HASH_SHA512 required (use switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
 ADMIN_PASSWORD_HASH=$PASSWORD_HASH_SHA512
+# Probe redaction: the real hash is served only in install mode; in
+# probe mode answer.toml/first-boot.sh carry '!' (locked password)
+# and the auto-installer is not triggered anyway.
+[ "$ALLOW_INSTALL" = 1 ] || ADMIN_PASSWORD_HASH='!'
+# --disk (TARGET_DISK): answer.toml disk-list is exactly that disk;
+# empty keeps the candidate list (first usable wins).
+TARGET_DISK=${TARGET_DISK_ENV:-${TARGET_DISK:-}}
+if [ -n "$TARGET_DISK" ]; then
+    echo "$TARGET_DISK" | grep -qE '^[a-z][a-z0-9]*$' || { echo "ERROR: TARGET_DISK must be a disk name like sda, nvme0n1 or vda (got: $TARGET_DISK)" >&2; exit 1; }
+    DISK_LIST="[\"$TARGET_DISK\"]"
+else
+    DISK_LIST='["sda", "nvme0n1", "vda", "sdb", "nvme1n1"]'
+fi
 # --ssh-key / --ssh-password-auth from switch.sh (optional).
 SSH_PUBKEY=${SSH_PUBKEY:-}
 SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-yes}
@@ -53,6 +73,53 @@ if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=fal
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
+# LAN prefix helpers: PXE_PREFIXLEN/PXE_NETMASK/PXE_SUBNET from switch.sh
+# (detected from the server interface) override config.env's /24 default.
+valid_ipv4() {
+    echo "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+    local IFS=. o
+    # shellcheck disable=SC2086
+    for o in $1; do [ "$o" -le 255 ] || return 1; done
+}
+ip_int() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (a << 24) | (b << 16) | (c << 8) | d )); }
+int_ip() { echo "$(( ($1 >> 24) & 255 )).$(( ($1 >> 16) & 255 )).$(( ($1 >> 8) & 255 )).$(( $1 & 255 ))"; }
+prefix_to_netmask() {
+    if [ "$1" -eq 0 ]; then echo 0.0.0.0;
+    else int_ip $(( (4294967295 << (32 - $1)) & 4294967295 )); fi
+}
+netmask_to_prefix() {
+    local m inv p=0
+    m=$(ip_int "$1"); inv=$(( (~m) & 4294967295 ))
+    [ $(( inv & (inv + 1) )) -eq 0 ] || return 1
+    while [ "$m" -ne 0 ]; do p=$((p + (m & 1))); m=$((m >> 1)); done
+    echo "$p"
+}
+derive_lan() {
+    valid_ipv4 "$PXE_IP" || die "PXE_IP is not a valid IPv4 address: $PXE_IP"
+    if [ -n "$PXE_PREFIXLEN" ]; then
+        case "$PXE_PREFIXLEN" in *[!0-9]*|'') die "PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" ;; esac
+        PXE_PREFIXLEN=$((10#$PXE_PREFIXLEN))
+        [ "$PXE_PREFIXLEN" -le 32 ] || die "PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)"
+        PXE_NETMASK=$(prefix_to_netmask "$PXE_PREFIXLEN")
+    else
+        valid_ipv4 "$PXE_NETMASK" || die "PXE_NETMASK is not a valid IPv4 netmask: $PXE_NETMASK"
+        PXE_PREFIXLEN=$(netmask_to_prefix "$PXE_NETMASK") || die "PXE_NETMASK is not a contiguous netmask: $PXE_NETMASK"
+    fi
+    if [ -n "$PXE_SUBNET" ]; then
+        valid_ipv4 "$PXE_SUBNET" || die "PXE_SUBNET is not a valid IPv4 address: $PXE_SUBNET"
+    else
+        PXE_SUBNET=$PXE_IP
+    fi
+    PXE_SUBNET=$(int_ip $(( $(ip_int "$PXE_SUBNET") & $(ip_int "$PXE_NETMASK") )))
+}
+# Served-file permissions: hash-bearing files 0640 root:nginx-user and
+# the HTTP docroot 0750 (after chmod -R a+rX for kernels/ISO/TFTP,
+# which dnsmasq's dropped-privilege TFTP needs world-readable).
+NGINX_USER=$(awk '$1=="user"{v=$2; sub(/;$/,"",v); print v; exit}' /etc/nginx/nginx.conf 2>/dev/null); NGINX_USER=${NGINX_USER:-www-data}; id "$NGINX_USER" >/dev/null 2>&1 || NGINX_USER=www-data
+secure_served() { for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_USER" "$f" 2>/dev/null || true; chmod 0640 "$f"; done; chown "root:$NGINX_USER" "$HTTP_ROOT" 2>/dev/null || true; chmod 0750 "$HTTP_ROOT"; }
+# Keep only the newest 3 timestamped backups of a config file.
+prune_baks() { ls -t "$1".bak.* 2>/dev/null | tail -n +4 | while IFS= read -r old; do rm -f "$old"; done || true; }
+
 
 # --ip static IPv4 (env from switch.sh); empty = DHCP as before.
 # TARGET_NETMASK is part of the contract but unused here (CIDR form).
@@ -90,6 +157,7 @@ echo "Firmware: $FIRMWARE (installer follows boot mode; forcing restricts PXE ch
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ARCH=$ARCH ALLOW_INSTALL=$ALLOW_INSTALL ./setup-server.sh"
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
+derive_lan
 ip link show dev "$PXE_INTERFACE" >/dev/null 2>&1 || die "interface $PXE_INTERFACE not found"
 ip -4 addr show dev "$PXE_INTERFACE" | grep -qw "$PXE_IP" || \
     die "$PXE_IP is not assigned to $PXE_INTERFACE"
@@ -103,8 +171,8 @@ mkdir -p "$TFTP_ROOT" "$HTTP_ROOT" "$CACHE_DIR"
 for f in undionly.kpxe ipxe.efi; do
     [ -f "/usr/lib/ipxe/$f" ] && cp "/usr/lib/ipxe/$f" "$TFTP_ROOT/$f"
 done
-[ -f "$TFTP_ROOT/undionly.kpxe" ] || curl -fL -o "$TFTP_ROOT/undionly.kpxe" https://boot.ipxe.org/undionly.kpxe
-[ -f "$TFTP_ROOT/ipxe.efi" ] || curl -fL -o "$TFTP_ROOT/ipxe.efi" https://boot.ipxe.org/ipxe.efi || true
+[ -s "$TFTP_ROOT/undionly.kpxe" ] || { curl -fL -o "$TFTP_ROOT/undionly.kpxe.part" https://boot.ipxe.org/undionly.kpxe && mv "$TFTP_ROOT/undionly.kpxe.part" "$TFTP_ROOT/undionly.kpxe"; }
+[ -s "$TFTP_ROOT/ipxe.efi" ] || { curl -fL -o "$TFTP_ROOT/ipxe.efi.part" https://boot.ipxe.org/ipxe.efi && mv "$TFTP_ROOT/ipxe.efi.part" "$TFTP_ROOT/ipxe.efi"; } || true
 
 # Prepared PXE files are bound to the answer URL, hence to the server IP.
 prepared="$CACHE_DIR/prepared-$RELEASE-$PXE_IP"
@@ -132,11 +200,27 @@ Then copy prepared/vmlinuz, prepared/initrd.img and the prepared ISO
         apt-get install -y proxmox-auto-install-assistant
     fi
     iso="$CACHE_DIR/proxmox-ve_$RELEASE.iso"
+    fresh_iso=0
     if [ ! -s "$iso" ]; then
         log "Downloading Proxmox VE $RELEASE ISO (~1.8 GB, cached)"
         curl -fL --retry 3 -o "$iso.part" "$ISO_URL"
         mv "$iso.part" "$iso"
+        fresh_iso=1
     fi
+    # Verify the ISO (fresh or cached) against the SHA256SUMS file
+    # Proxmox publishes beside the ISOs. Prepared-file cache hits skip
+    # this (no ISO involved); see README.
+    sums_url="${ISO_URL%/*}/SHA256SUMS"
+    sums=$(mktemp)
+    curl -fsSL --retry 3 -o "$sums" "$sums_url" || { rm -f "$sums"; die "could not fetch $sums_url to verify the ISO"; }
+    expected=$(awk -v f="proxmox-ve_$RELEASE.iso" '$2 == f || $2 == "*" f {print $1}' "$sums")
+    rm -f "$sums"
+    [ -n "$expected" ] || die "no SHA256 entry for proxmox-ve_$RELEASE.iso in $sums_url"
+    if [ "$(sha256sum "$iso" | awk '{print $1}')" != "$expected" ]; then
+        [ "$fresh_iso" = 1 ] && rm -f "$iso"
+        die "SHA256 mismatch for $iso (expected $expected); delete it and re-run to re-download"
+    fi
+    echo "SHA256 ok: proxmox-ve_$RELEASE.iso"
     log "Preparing PXE files (answer fetched from http://$PXE_IP:$HTTP_PORT/answer.toml)"
     rm -rf "$prepared.tmp"; mkdir -p "$prepared.tmp"
     proxmox-auto-install-assistant prepare-iso "$iso" \
@@ -178,6 +262,7 @@ render() {
         -e "s|__RELEASE__|$(sed_escape "$RELEASE")|g" \
         -e "s|__ALLOW_INSTALL__|$(sed_escape "$ALLOW_INSTALL")|g" \
         -e "s|__AUTO_ARG__|$(sed_escape "$AUTO_ARG")|g" \
+        -e "s|__DISK_LIST__|$(sed_escape "$DISK_LIST")|g" \
         -e "s|__TFTP_ROOT__|$(sed_escape "$TFTP_ROOT")|g" \
         -e "s|__HTTP_ROOT__|$(sed_escape "$HTTP_ROOT")|g" \
         -e "s|__SSH_PUBKEY__|$(sed_escape "$SSH_PUBKEY")|g" \
@@ -197,14 +282,19 @@ log "Rendering boot script, answer file and configs"
 render "$script_dir/templates/boot.ipxe.in" "$HTTP_ROOT/boot.ipxe"
 render "$script_dir/templates/answer.toml.in" "$HTTP_ROOT/answer.toml"
 render "$script_dir/templates/first-boot.sh.in" "$HTTP_ROOT/first-boot.sh"
-if command -v proxmox-auto-install-assistant >/dev/null; then
+if [ "$ALLOW_INSTALL" = 1 ] && command -v proxmox-auto-install-assistant >/dev/null; then
     proxmox-auto-install-assistant validate-answer "$HTTP_ROOT/answer.toml" || \
         die "answer.toml failed validation (see above)"
+elif [ "$ALLOW_INSTALL" != 1 ]; then
+    echo "NOTE: skipping validate-answer in probe mode (password hash redacted to '!')"
 fi
 chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
+chmod 0644 "$HTTP_ROOT/boot.ipxe" "$HTTP_ROOT/vmlinuz" "$HTTP_ROOT/initrd.img" "$HTTP_ROOT/proxmox.iso"
+secure_served "$HTTP_ROOT/answer.toml" "$HTTP_ROOT/first-boot.sh"
 
 mkdir -p /etc/dnsmasq.d
 [ -e /etc/dnsmasq.d/proxmox-pxe.conf ] && cp -a /etc/dnsmasq.d/proxmox-pxe.conf "/etc/dnsmasq.d/proxmox-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+prune_baks /etc/dnsmasq.d/proxmox-pxe.conf
 render "$script_dir/templates/dnsmasq-proxmox-pxe.conf.in" /etc/dnsmasq.d/proxmox-pxe.conf
 if [ "$FIRMWARE" != auto ]; then
     if [ "$FIRMWARE" = bios ]; then
@@ -240,7 +330,7 @@ prepared ISO (~1.8 GB) over HTTP - target wants 4 GB+ RAM (8 GB+ to
 actually run VMs) and VT-x/AMD-V enabled.
 EOF
 if [ "$ALLOW_INSTALL" = 1 ]; then
-    echo "AUTOMATED INSTALL: first candidate disk (sda/nvme0n1/vda...) will be ERASED."
+    echo "AUTOMATED INSTALL: disk-list $DISK_LIST - first usable disk will be ERASED."
     echo "After install, switch back to probe or set disk first in boot order,"
     echo "or a PXE-first target will reinstall itself."
 else

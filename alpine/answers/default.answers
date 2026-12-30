@@ -18,6 +18,8 @@ DEVDOPTS="mdev"
 # with switch.sh --ip; IPv6 autoconfig either way). The installer itself
 # also gets DHCP from PXE. setup-server.sh rewrites this block, the user
 # and the password hash from switch.sh --user/--password on every run.
+# eth0 here is a placeholder name: post-install swaps in the NIC that
+# carried the install (default route), keeping these values.
 INTERFACESOPTS="auto lo
 iface lo inet loopback
 
@@ -48,14 +50,19 @@ NTPOPTS="none"  # minimal: no NTP daemon (add chrony later if wanted)
 # Traditional disk install with GRUB (BIOS, i386-pc) instead of Syslinux.
 export BOOTLOADER=grub
 export DISKLABEL=dos
-# Room for GRUB + a couple of kernels, and 1 GB swap for the 512 MB RAM.
+# Room for GRUB + a couple of kernels. Swap is scaled at install time
+# by the overlay script (2x RAM, clamped 512-2048 MB and to a quarter
+# of the disk; 1 GB at 512 MB RAM) and exported as SWAP_SIZE before
+# setup-alpine runs; this is only the fallback if it did not.
 export BOOT_SIZE=256
-export SWAP_SIZE=1024
+export SWAP_SIZE=${SWAP_SIZE:-1024}
 # Headless: serial console on COM1 as well as VGA.
 export KERNELOPTS="console=tty0 console=ttyS0,115200 quiet"
 
-# This ERASES TARGET_DISK completely.
-# Change both lines together for another disk, e.g. /dev/hda or /dev/vda.
+# This ERASES TARGET_DISK completely. setup-server.sh rewrites all
+# three disk fields together from switch.sh --disk (default sda);
+# if editing by hand, change TARGET_DISK, DISKOPTS and ERASE_DISKS
+# together, e.g. /dev/nvme0n1 or /dev/vda.
 DISKOPTS="-k lts -m sys /dev/sda"
 export ERASE_DISKS="/dev/sda"
 
@@ -90,6 +97,37 @@ fi
 mkdir -p "$root/etc/runlevels/boot"
 ln -sf /etc/init.d/networking "$root/etc/runlevels/boot/networking"
 # resolv.conf left to the DHCP client (DNS from DHCP)
+
+# PXE_IFACE_FIX: use the NIC that carried the install (default route
+# in the live env), not hardcoded eth0 - predictable names differ
+# (enp0s3/ens3/...). Swap only the name in the interfaces file
+# setup-interfaces wrote, keeping DHCP or the static
+# address/netmask/gateway values as rendered.
+pxe_iface=$(ip route show default 2>/dev/null | awk 'NR==1 {print $5}')
+if [ -z "$pxe_iface" ]; then
+    for pxe_path in /sys/class/net/*; do
+        pxe_name=${pxe_path##*/}
+        [ "$pxe_name" = lo ] && continue
+        if [ "$(cat "$pxe_path/operstate" 2>/dev/null)" = up ]; then
+            pxe_iface=$pxe_name
+            break
+        fi
+    done
+fi
+if [ -n "$pxe_iface" ] && [ -f "$root/etc/network/interfaces" ]; then
+    if [ "$pxe_iface" != eth0 ]; then
+        sed -i -e "s/^auto eth0$/auto $pxe_iface/" \
+               -e "s/^allow-hotplug eth0$/allow-hotplug $pxe_iface/" \
+               -e "s/^iface eth0 /iface $pxe_iface /" \
+               "$root/etc/network/interfaces"
+    fi
+elif [ -n "$pxe_iface" ]; then
+    # No interfaces file was written: fall back to DHCP on the
+    # install NIC (a static --ip config would already be lost here).
+    mkdir -p "$root/etc/network"
+    printf 'auto lo\niface lo inet loopback\n\nauto %s\niface %s inet dhcp\n\niface %s inet6 auto\n' \
+        "$pxe_iface" "$pxe_iface" "$pxe_iface" > "$root/etc/network/interfaces"
+fi
 
 # SSH public key for the admin user (--ssh-key), read from the answers
 # file like the password hash above.

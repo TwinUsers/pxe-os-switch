@@ -6,6 +6,10 @@
 #   RELEASE=10 or 9 (Stream major; rolling, default 10)
 #   ALLOW_INSTALL=0 probe (interactive Anaconda, disk untouched)
 #   ALLOW_INSTALL=1 unattended kickstart, ERASES the target's disk
+#   TARGET_DISK=<name> (sda/nvme0n1/vda, no /dev/) restricts the
+#     kickstart erase/install to that disk; empty = ALL disks erased.
+#   PXE_PREFIXLEN/PXE_NETMASK/PXE_SUBNET: detected LAN prefix from
+#     switch.sh; env wins over config.env (no assumed /24).
 #   TARGET_IP_STATIC=<ipv4> static IPv4 for the installed system
 #     (with TARGET_NETMASK or TARGET_PREFIXLEN, GATEWAY_IP, DNS_IP);
 #     empty/unset = DHCP. IPv6 stays auto either way.
@@ -17,12 +21,42 @@ RELEASE=${RELEASE:-10}
 ADMIN_USER_ENV=${ADMIN_USER:-}
 # shellcheck disable=SC1091
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
+PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}; PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}
+TARGET_DISK=${TARGET_DISK:-}; TARGET_DISK=${TARGET_DISK#/dev/}
 . "$script_dir/config.env"
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 # --hostname (env) wins over config.env default.
 [ -n "$HOSTNAME_ENV" ] && HOSTNAME=$HOSTNAME_ENV
-PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+# Detected LAN prefix (env from switch.sh) wins over config.env's baked
+# PXE_NETMASK=255.255.255.0; subnet is never derived as an assumed /24.
+PXE_PREFIXLEN=${PXE_PREFIXLEN_ENV:-${PXE_PREFIXLEN:-}}
+case "$PXE_PREFIXLEN" in ""|*[!0-9]*) [ -z "$PXE_PREFIXLEN" ] || { echo "ERROR: PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" >&2; exit 1; } ;; *) [ "$PXE_PREFIXLEN" -le 32 ] || { echo "ERROR: PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" >&2; exit 1; } ;; esac
+if [ -n "$PXE_NETMASK_ENV" ]; then
+    PXE_NETMASK=$PXE_NETMASK_ENV
+elif [ -n "$PXE_PREFIXLEN_ENV" ]; then
+    _bits=$PXE_PREFIXLEN; PXE_NETMASK=""
+    for _i in 1 2 3 4; do
+        if [ "$_bits" -ge 8 ]; then _octet=255; _bits=$((_bits - 8))
+        elif [ "$_bits" -le 0 ]; then _octet=0
+        else _octet=$((256 - (1 << (8 - _bits)))); _bits=0; fi
+        PXE_NETMASK="${PXE_NETMASK:+$PXE_NETMASK.}$_octet"
+    done
+else
+    PXE_NETMASK=${PXE_NETMASK:-255.255.255.0}
+fi
+PXE_SUBNET=${PXE_SUBNET_ENV:-${PXE_SUBNET:-}}
+if [ -z "$PXE_SUBNET" ] && [ -n "$PXE_IP" ]; then
+    # Fallback (no detected subnet passed): network address = PXE_IP AND
+    # PXE_NETMASK, whatever the prefix length actually is.
+    IFS=. read -r _a _b _c _d <<<"$PXE_IP"
+    IFS=. read -r _w _x _y _z <<<"$PXE_NETMASK"
+    for _o in "$_a" "$_b" "$_c" "$_d" "$_w" "$_x" "$_y" "$_z"; do
+        case "$_o" in ""|*[!0-9]*) echo "ERROR: bad PXE_IP/PXE_NETMASK ($PXE_IP/$PXE_NETMASK)" >&2; exit 1 ;; esac
+        [ "$_o" -le 255 ] || { echo "ERROR: bad PXE_IP/PXE_NETMASK ($PXE_IP/$PXE_NETMASK)" >&2; exit 1; }
+    done
+    PXE_SUBNET="$((_a & _w)).$((_b & _x)).$((_c & _y)).$((_d & _z))"
+fi
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
 # --ip from switch.sh: static IPv4 for installed system; empty = DHCP.
@@ -33,7 +67,14 @@ TARGET_NETMASK=${TARGET_NETMASK:-}
 [ -n "$ADMIN_USER_ENV" ] && ADMIN_USER=$ADMIN_USER_ENV
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
 [ -n "${PASSWORD_HASH_SHA512:-}" ] || { echo "ERROR: PASSWORD_HASH_SHA512 required (use switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
-ADMIN_PASSWORD_HASH=$PASSWORD_HASH_SHA512
+# Probe mode: Anaconda gets no inst.ks, so the served ks.cfg must not
+# carry the real hash - redact to '!' placeholder. Real hash only when
+# ALLOW_INSTALL=1.
+if [ "$ALLOW_INSTALL" = 1 ]; then
+    ADMIN_PASSWORD_HASH=$PASSWORD_HASH_SHA512
+else
+    ADMIN_PASSWORD_HASH='!'
+fi
 # --ssh-key / --ssh-password-auth from switch.sh (optional).
 SSH_PUBKEY=${SSH_PUBKEY:-}
 SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-yes}
@@ -76,6 +117,16 @@ case "$RELEASE" in 9|10) ;; *) die "RELEASE must be a CentOS Stream major versio
 case "$ALLOW_INSTALL" in 0|1) ;; *) die "ALLOW_INSTALL must be 0 or 1" ;; esac
 FIRMWARE=${FIRMWARE:-auto}
 case "$FIRMWARE" in auto|bios|uefi) ;; *) die "FIRMWARE must be auto, bios or uefi" ;; esac
+case "$TARGET_DISK" in
+    "") ;;
+    [a-z]*[!a-z0-9]*) die "TARGET_DISK must be a disk name like sda, nvme0n1 or vda (got: $TARGET_DISK)" ;;
+    [a-z]*) ;;
+    *) die "TARGET_DISK must be a disk name like sda, nvme0n1 or vda (got: $TARGET_DISK)" ;;
+esac
+if [ -z "$TARGET_DISK" ]; then
+    echo "WARNING: no --disk: kickstart erases ALL disks" >&2
+    [ "$ALLOW_INSTALL" = 1 ] || echo "         (probe mode: kickstart is not used and the disk is untouched; this applies if you switch to --install without --disk)" >&2
+fi
 REPO_URL=${REPO_URL//__RELEASE__/$RELEASE}
 APPSTREAM_URL=${REPO_URL/BaseOS/AppStream}
 echo "Firmware: $FIRMWARE (kickstart autopart follows boot mode; forcing restricts PXE chainload)"
@@ -91,17 +142,38 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y dnsmasq nginx ipxe curl ca-certificates
 
+NGINX_USER=$(awk '$1=="user"{v=$2; sub(/;$/,"",v); print v; exit}' /etc/nginx/nginx.conf 2>/dev/null); NGINX_USER=${NGINX_USER:-www-data}; id "$NGINX_USER" >/dev/null 2>&1 || NGINX_USER=www-data
+secure_served() { for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_USER" "$f" 2>/dev/null || true; chmod 0640 "$f"; done; chown "root:$NGINX_USER" "$HTTP_ROOT" 2>/dev/null || true; chmod 0750 "$HTTP_ROOT"; }
+
 mkdir -p "$TFTP_ROOT" "$HTTP_ROOT" "$CACHE_DIR"
 for f in undionly.kpxe ipxe.efi; do
     [ -f "/usr/lib/ipxe/$f" ] && cp "/usr/lib/ipxe/$f" "$TFTP_ROOT/$f"
 done
-[ -f "$TFTP_ROOT/undionly.kpxe" ] || curl -fL -o "$TFTP_ROOT/undionly.kpxe" https://boot.ipxe.org/undionly.kpxe
-[ -f "$TFTP_ROOT/ipxe.efi" ] || curl -fL -o "$TFTP_ROOT/ipxe.efi" https://boot.ipxe.org/ipxe.efi || true
+[ -s "$TFTP_ROOT/undionly.kpxe" ] || { curl -fL -o "$TFTP_ROOT/undionly.kpxe.part" https://boot.ipxe.org/undionly.kpxe && mv "$TFTP_ROOT/undionly.kpxe.part" "$TFTP_ROOT/undionly.kpxe"; }
+[ -s "$TFTP_ROOT/ipxe.efi" ] || { curl -fL -o "$TFTP_ROOT/ipxe.efi.part" https://boot.ipxe.org/ipxe.efi && mv "$TFTP_ROOT/ipxe.efi.part" "$TFTP_ROOT/ipxe.efi"; } || true
 
 log "Downloading CentOS Stream $RELEASE pxeboot kernel + initrd (cached)"
+# The install tree's .treeinfo publishes sha256 for the pxeboot
+# kernel/initrd - verify against it. (.treeinfo is unsigned and comes
+# from the same TLS origin, so this catches corruption/stale cache;
+# the trust root is still TLS to the mirror.)
+treeinfo=$(curl -fsSL --retry 3 "${REPO_URL}.treeinfo") || die "could not fetch ${REPO_URL}.treeinfo to verify pxeboot checksums"
 for f in vmlinuz initrd.img; do
+    want=$(printf '%s\n' "$treeinfo" | awk -v k="images/pxeboot/$f" '$1 == k && $2 == "=" { sub(/^sha256:/, "", $3); print $3; exit }')
+    case "$want" in *[!0-9a-f]*|"") die "no sha256 for images/pxeboot/$f in ${REPO_URL}.treeinfo" ;; esac
+    [ "${#want}" -eq 64 ] || die "bad sha256 for images/pxeboot/$f in ${REPO_URL}.treeinfo: $want"
     cache="$CACHE_DIR/centos-$RELEASE-$f"
-    [ -s "$cache" ] || curl -fL --retry 3 -o "$cache" "${REPO_URL}images/pxeboot/$f"
+    if [ ! -s "$cache" ] || [ "$(sha256sum "$cache" | awk '{print $1}')" != "$want" ]; then
+        # Missing, or stale cache (point release / rolling compose moved
+        # under the same RELEASE): fetch fresh and verify before use.
+        curl -fL --retry 3 -o "$cache.part" "${REPO_URL}images/pxeboot/$f"
+        got=$(sha256sum "$cache.part" | awk '{print $1}')
+        if [ "$got" != "$want" ]; then
+            rm -f "$cache.part"
+            die "sha256 mismatch for $f: got $got, .treeinfo says $want - refusing to serve unverified installer"
+        fi
+        mv "$cache.part" "$cache"
+    fi
     install -m 0644 "$cache" "$HTTP_ROOT/$f"
 done
 
@@ -135,16 +207,25 @@ render() {
         -e "s|__SSH_PUBKEY__|$(sed_escape "$SSH_PUBKEY")|g" \
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
-        "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi > "$2"
+        -e "s|__TARGET_DISK__|$(sed_escape "$TARGET_DISK")|g" \
+        "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi \
+             | if [ -n "$TARGET_DISK" ]; then sed -e 's| *__DISK_LINE__||g' -e '/__NO_DISK_LINE__/d'; else sed -e '/__DISK_LINE__/d' -e 's| *__NO_DISK_LINE__||g'; fi > "$2"
 }
 
 log "Rendering boot script, kickstart and configs"
 render "$script_dir/templates/boot.ipxe.in" "$HTTP_ROOT/boot.ipxe"
 render "$script_dir/templates/ks.cfg.in" "$HTTP_ROOT/ks.cfg"
 chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
+# Kernel/initrd/boot script stay world-readable 0644; ks.cfg (password
+# hash in install mode) and the HTTP docroot are nginx-group only.
+chmod 0644 "$HTTP_ROOT/vmlinuz" "$HTTP_ROOT/initrd.img" "$HTTP_ROOT/boot.ipxe"
+secure_served "$HTTP_ROOT/ks.cfg"
 
 mkdir -p /etc/dnsmasq.d
-[ -e /etc/dnsmasq.d/centos-pxe.conf ] && cp -a /etc/dnsmasq.d/centos-pxe.conf "/etc/dnsmasq.d/centos-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+if [ -e /etc/dnsmasq.d/centos-pxe.conf ]; then
+    cp -a /etc/dnsmasq.d/centos-pxe.conf "/etc/dnsmasq.d/centos-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+    ls -t /etc/dnsmasq.d/centos-pxe.conf.bak.* 2>/dev/null | tail -n +4 | while read -r _bak; do rm -f "$_bak"; done
+fi
 render "$script_dir/templates/dnsmasq-centos-pxe.conf.in" /etc/dnsmasq.d/centos-pxe.conf
 if [ "$FIRMWARE" != auto ]; then
     if [ "$FIRMWARE" = bios ]; then
@@ -179,9 +260,14 @@ PXE-boot the target. iPXE loads the Anaconda kernel+initrd over HTTP;
 packages come from $REPO_URL + AppStream (target needs internet).
 EOF
 if [ "$ALLOW_INSTALL" = 1 ]; then
-    echo "UNATTENDED INSTALL: the target's disk will be ERASED (kickstart clearpart --all)."
+    if [ -n "$TARGET_DISK" ]; then
+        echo "UNATTENDED INSTALL: only /dev/$TARGET_DISK will be ERASED (ignoredisk --only-use=$TARGET_DISK, clearpart --all --drives=$TARGET_DISK)."
+    else
+        echo "UNATTENDED INSTALL: ALL target disks will be ERASED (kickstart clearpart --all)."
+        echo "WARNING: no --disk: kickstart erases ALL disks" >&2
+    fi
 else
-    echo "Probe mode: interactive Anaconda, no kickstart. Disk untouched."
+    echo "Probe mode: interactive Anaconda, no kickstart (served ks.cfg password hash redacted to '!'). Disk untouched."
 fi
 if [ -n "$TARGET_IP_STATIC" ]; then
     echo "After install: ssh $ADMIN_USER@$TARGET_IP_STATIC (static IPv4; sudo for root, root locked)."

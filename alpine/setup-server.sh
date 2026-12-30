@@ -2,18 +2,58 @@
 # Set up a Debian/Ubuntu machine as an Alpine PXE autoinstall server.
 # Router DHCP stays in charge of IP addresses; dnsmasq runs as proxyDHCP+TFTP,
 # nginx serves the Alpine netboot files, boot script, overlay and answers.
+#   ALLOW_INSTALL=0 probe: generic answers disabled and served answers
+#     carry '!' instead of the password hash.
+#   ALLOW_INSTALL=1 install, ERASES TARGET_DISK (switch.sh --disk,
+#     default sda).
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck disable=SC1091
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
+PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
+TARGET_DISK_ENV=${TARGET_DISK:-}
 . "$script_dir/config.env"
 # Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 # --hostname (env) wins over config.env default.
 HOSTNAME=${HOSTNAME_ENV:-alpine}
-PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+# Detected LAN prefix from switch.sh env wins over config.env's baked
+# PXE_NETMASK=255.255.255.0 and over any /24 subnet derivation.
+[ -n "$PXE_NETMASK_ENV" ] && PXE_NETMASK=$PXE_NETMASK_ENV
+PXE_PREFIXLEN=${PXE_PREFIXLEN_ENV:-${PXE_PREFIXLEN:-}}
+TARGET_DISK=${TARGET_DISK_ENV:-${TARGET_DISK:-}}
+if [ -n "$PXE_PREFIXLEN" ]; then
+    case "$PXE_PREFIXLEN" in *[!0-9]*|'') echo "ERROR: PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" >&2; exit 1;; esac
+    [ "$PXE_PREFIXLEN" -le 32 ] || { echo "ERROR: PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" >&2; exit 1; }
+    if [ -z "$PXE_NETMASK_ENV" ]; then
+        # Env gave the prefix but no netmask: derive it, don't keep /24.
+        if [ "$PXE_PREFIXLEN" -eq 0 ]; then _mask=0; else _mask=$(( (0xffffffff << (32 - PXE_PREFIXLEN)) & 0xffffffff )); fi
+        PXE_NETMASK="$(( (_mask >> 24) & 255 )).$(( (_mask >> 16) & 255 )).$(( (_mask >> 8) & 255 )).$(( _mask & 255 ))"
+        unset _mask
+    fi
+fi
+if [ -n "$PXE_SUBNET_ENV" ]; then
+    PXE_SUBNET=$PXE_SUBNET_ENV
+elif [ -n "$PXE_PREFIXLEN" ] && [ -n "$PXE_IP" ]; then
+    # Derive the subnet from PXE_IP/PXE_PREFIXLEN, not assuming /24.
+    _o1=${PXE_IP%%.*}; _rest=${PXE_IP#*.}; _o2=${_rest%%.*}; _rest=${_rest#*.}; _o3=${_rest%%.*}; _o4=${_rest#*.}
+    _ip=$(( (_o1 << 24) | (_o2 << 16) | (_o3 << 8) | _o4 ))
+    if [ "$PXE_PREFIXLEN" -eq 0 ]; then _mask=0; else _mask=$(( (0xffffffff << (32 - PXE_PREFIXLEN)) & 0xffffffff )); fi
+    _net=$(( _ip & _mask ))
+    PXE_SUBNET="$(( (_net >> 24) & 255 )).$(( (_net >> 16) & 255 )).$(( (_net >> 8) & 255 )).$(( _net & 255 ))"
+    unset _o1 _o2 _o3 _o4 _rest _ip _mask _net
+else
+    PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
+fi
+# --disk target (disk name without /dev/); default sda as before.
+if [ -n "$TARGET_DISK" ]; then
+    case "$TARGET_DISK" in *[!a-z0-9]*|[0-9]*) echo "ERROR: TARGET_DISK must be a disk name like sda, nvme0n1 or vda (got: $TARGET_DISK)" >&2; exit 1;; esac
+fi
+TARGET_DISK=${TARGET_DISK:-sda}
+ALLOW_INSTALL=${ALLOW_INSTALL:-0}
+case "$ALLOW_INSTALL" in 0|1) ;; *) echo "ERROR: ALLOW_INSTALL must be 0 or 1" >&2; exit 1;; esac
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
 # --ip static IPv4 from switch.sh (empty = DHCP, as before). IPv6 stays
@@ -41,6 +81,12 @@ fi
 # ADMIN_USER + PASSWORD_HASH_SHA512 from switch.sh --user/--password.
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
 [ -n "${PASSWORD_HASH_SHA512:-}" ] || { echo "ERROR: PASSWORD_HASH_SHA512 required (use switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
+ADMIN_PASSWORD_HASH=$PASSWORD_HASH_SHA512
+# Probe redaction at the hash source: unless this is a real install,
+# every served answers file carries '!' (locked) instead of the real
+# hash, so fetching answers in probe mode does not leak it. This also
+# rewrites a MAC-specific answers file kept from an install run.
+[ "$ALLOW_INSTALL" = 1 ] || ADMIN_PASSWORD_HASH='!'
 # --ssh-key / --ssh-password-auth from switch.sh (optional).
 SSH_PUBKEY=${SSH_PUBKEY:-}
 SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-yes}
@@ -124,6 +170,7 @@ else
     # will not run on 32-bit firmware, so do not offer it.
     rm -f "$TFTP_ROOT/ipxe.efi"
 fi
+chmod -R a+rX "$TFTP_ROOT"
 printf 'ok\n' > "$HTTP_ROOT/health.txt"
 
 cache_dir=/var/cache/alpine-pxe
@@ -133,6 +180,8 @@ base_url="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/releases/${ALPI
 log "Downloading Alpine ${ALPINE_VERSION} (${ALPINE_ARCH}) netboot tarball"
 curl -fL --retry 3 -o "$cache_dir/$tarball" "$base_url/$tarball"
 curl -fL --retry 3 -o "$cache_dir/$tarball.sha256" "$base_url/$tarball.sha256"
+# Verified before extraction (set -e: mismatch aborts, served tree
+# untouched; extraction goes to alpine.new and is swapped in after).
 (cd "$cache_dir" && sha256sum -c "$tarball.sha256")
 
 rm -rf "$HTTP_ROOT/alpine.new" "$HTTP_ROOT/alpine.old"
@@ -150,6 +199,17 @@ chmod -R a+rX "$HTTP_ROOT/alpine"
 
 sed_escape() {
     printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
+}
+# Hash-bearing served files: nginx-only read (0640 root:NGINX_USER),
+# docroot 0750 root:NGINX_USER (leaf only; parents stay traversable).
+# Kernel/initramfs/modloop/boot.ipxe stay 0644/a+rX, TFTP stays a+rX.
+# The done/ watcher runs as root (systemd unit has no User=) and
+# nginx only reads done/<mac> markers (status location returns 200,
+# no DAV), so docroot 0750 needs no group-write.
+NGINX_USER=$(awk '$1=="user"{v=$2; sub(/;$/,"",v); print v; exit}' /etc/nginx/nginx.conf 2>/dev/null); NGINX_USER=${NGINX_USER:-www-data}; id "$NGINX_USER" >/dev/null 2>&1 || NGINX_USER=www-data
+secure_served() { # files with password hash: nginx-only read
+    for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_USER" "$f" 2>/dev/null || true; chmod 0640 "$f"; done
+    chown "root:$NGINX_USER" "$HTTP_ROOT" 2>/dev/null || true; chmod 0750 "$HTTP_ROOT"
 }
 render() {
     local src=$1 dst=$2 default_item=local
@@ -193,16 +253,19 @@ done
 # Point the served answers at the selected release's repos.
 sed -i "s|alpine/v[0-9.]*/|alpine/$ALPINE_BRANCH/|g" "$HTTP_ROOT"/answers/*.answers
 
-# Apply admin user / password hash / networking to served answers.
-# Idempotent flip-flop: DHCP block <-> static (--ip) block on an answers
-# file kept from a previous run, nameserver line included (see below).
-# AUTO_INTERFACE stays 0: the block below names eth0 explicitly.
+# Apply admin user / password hash / disk / networking to served
+# answers. Idempotent flip-flop: DHCP block <-> static (--ip) block on
+# an answers file kept from a previous run, nameserver line included
+# (see below). INTERFACESOPTS still names eth0; the post-install
+# PXE_IFACE_FIX block swaps in the default-route NIC at install time.
 for ans in "$HTTP_ROOT"/answers/*.answers; do
     ADMIN_USER=$ADMIN_USER \
     HOSTNAME=$HOSTNAME \
     BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL \
-    PASSWORD_HASH_SHA512=$PASSWORD_HASH_SHA512 \
+    TARGET_DISK=$TARGET_DISK \
+    ADMIN_PASSWORD_HASH=$ADMIN_PASSWORD_HASH \
     SSH_PUBKEY="$SSH_PUBKEY" SSH_PASSWORD_AUTH="$SSH_PASSWORD_AUTH" \
+    ALLOW_INSTALL="${ALLOW_INSTALL:-0}" \
     TARGET_IP_STATIC="$TARGET_IP_STATIC" TARGET_NETMASK="$TARGET_NETMASK" \
     GATEWAY_IP="$GATEWAY_IP" DNS_IP="$DNS_IP" \
     python3 - "$ans" <<'PYEOF'
@@ -229,6 +292,11 @@ s, n = re.subn(r'^HOSTNAMEOPTS="[^"]*"', 'HOSTNAMEOPTS="' + os.environ["HOSTNAME
 if not n:
     s += '\nHOSTNAMEOPTS="' + os.environ["HOSTNAME"] + '"\n' 
 s = re.sub(r'\$1=="[^"]*"', '$1=="' + user + '"', s)
+s, n = re.subn(r'^ALLOW_GENERIC_INSTALL=.*$',
+               'ALLOW_GENERIC_INSTALL=' + os.environ.get("ALLOW_INSTALL", "0"),
+               s, count=1, flags=re.M)
+if not n:
+    s = 'ALLOW_GENERIC_INSTALL=' + os.environ.get("ALLOW_INSTALL", "0") + '\n' + s
 s = re.sub(r'^ssh_user="[^"]*"', 'ssh_user="' + user + '"', s, flags=re.M)
 # SSH key / password-auth from switch.sh --ssh-key (idempotent).
 for key in ("SSH_PUBKEY", "SSH_PASSWORD_AUTH"):
@@ -237,7 +305,7 @@ for key in ("SSH_PUBKEY", "SSH_PASSWORD_AUTH"):
                    "export " + key + "='" + val + "'", s, count=1, flags=re.M)
     if not n:
         s += "\nexport " + key + "='" + val + "'\n"
-h = os.environ["PASSWORD_HASH_SHA512"]
+h = os.environ["ADMIN_PASSWORD_HASH"]
 s = re.sub(r"^export USER_PASSWORD_HASH=.*$",
            "export USER_PASSWORD_HASH='" + h + "'", s, flags=re.M)
 # Bootloader/disk label from --firmware (idempotent).
@@ -246,6 +314,66 @@ for key in ("BOOTLOADER", "DISKLABEL"):
     s, n = re.subn(r"^export " + key + r"=.*$", "export " + key + "=" + val, s, flags=re.M)
     if not n:
         s += "\nexport " + key + "=" + val + "\n"
+# Target disk from --disk (default sda): TARGET_DISK, DISKOPTS and
+# ERASE_DISKS must all agree (the overlay script checks this).
+disk = "/dev/" + os.environ["TARGET_DISK"]
+s, n = re.subn(r"^TARGET_DISK=.*$", "TARGET_DISK=" + disk, s, count=1, flags=re.M)
+if not n:
+    s = "TARGET_DISK=" + disk + "\n" + s
+s, n = re.subn(r"^(DISKOPTS=[^\n]*?)/dev/[^\"\s]+", r"\g<1>" + disk, s, count=1, flags=re.M)
+if not n:
+    sys.exit("no DISKOPTS disk device in " + path)
+s, n = re.subn(r"^export ERASE_DISKS=.*$",
+               'export ERASE_DISKS="' + disk + '"', s, count=1, flags=re.M)
+if not n:
+    s += '\nexport ERASE_DISKS="' + disk + '"\n'
+# Swap: overlay computes a scaled SWAP_SIZE at install time (RAM and
+# disk size) and exports it before setup-alpine; answers only supplies
+# the fallback. Replace any fixed size from an older answers file.
+s, n = re.subn(r"^export SWAP_SIZE=.*$",
+               "export SWAP_SIZE=${SWAP_SIZE:-1024}", s, count=1, flags=re.M)
+if not n:
+    s += "\nexport SWAP_SIZE=${SWAP_SIZE:-1024}\n"
+# Post-install interface fix: inject into a kept answers file that
+# predates it (fresh kit answers already contain the block).
+if "PXE_IFACE_FIX" not in s:
+    iface_fix = '''# PXE_IFACE_FIX: use the NIC that carried the install (default route
+# in the live env), not hardcoded eth0 - predictable names differ
+# (enp0s3/ens3/...). Swap only the name in the interfaces file
+# setup-interfaces wrote, keeping DHCP or the static
+# address/netmask/gateway values as rendered.
+pxe_iface=$(ip route show default 2>/dev/null | awk 'NR==1 {print $5}')
+if [ -z "$pxe_iface" ]; then
+    for pxe_path in /sys/class/net/*; do
+        pxe_name=${pxe_path##*/}
+        [ "$pxe_name" = lo ] && continue
+        if [ "$(cat "$pxe_path/operstate" 2>/dev/null)" = up ]; then
+            pxe_iface=$pxe_name
+            break
+        fi
+    done
+fi
+if [ -n "$pxe_iface" ] && [ -f "$root/etc/network/interfaces" ]; then
+    if [ "$pxe_iface" != eth0 ]; then
+        sed -i -e "s/^auto eth0$/auto $pxe_iface/" \\
+               -e "s/^allow-hotplug eth0$/allow-hotplug $pxe_iface/" \\
+               -e "s/^iface eth0 /iface $pxe_iface /" \\
+               "$root/etc/network/interfaces"
+    fi
+elif [ -n "$pxe_iface" ]; then
+    # No interfaces file was written: fall back to DHCP on the
+    # install NIC (a static --ip config would already be lost here).
+    mkdir -p "$root/etc/network"
+    printf 'auto lo\\niface lo inet loopback\\n\\nauto %s\\niface %s inet dhcp\\n\\niface %s inet6 auto\\n' \\
+        "$pxe_iface" "$pxe_iface" "$pxe_iface" > "$root/etc/network/interfaces"
+fi
+'''
+    if "\nPOSTEOF\n" in s:
+        s = s.replace("\nPOSTEOF\n", "\n" + iface_fix + "POSTEOF\n", 1)
+    else:
+        print("WARNING: no post-install hook in " + path +
+              "; cannot inject PXE_IFACE_FIX (eth0 stays hardcoded)",
+              file=sys.stderr)
 # resolv.conf in post-install: DHCP mode drops any hardcoded nameserver
 # (DHCP provides DNS); static mode writes DNS_IP explicitly (no DHCPv4).
 # Strip both lines first, then re-add in static mode: flip-flop safe.
@@ -265,7 +393,7 @@ if static_ip:
 open(path, "w").write(s)
 PYEOF
 done
-echo "Answers: user=$ADMIN_USER, $NET_DESC, BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL"
+echo "Answers: user=$ADMIN_USER, disk=/dev/$TARGET_DISK, $NET_DESC, BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL"
 
 log "Building autoinstall overlay"
 stage=$(mktemp -d)
@@ -281,12 +409,19 @@ find "$stage" -type d -exec chmod 0755 {} +
 find "$stage" -type f -exec chmod 0644 {} +
 chmod 0755 "$stage/etc/local.d/10-alpine-autoinstall.start"
 tar --owner=0 --group=0 -czf "$HTTP_ROOT/autoinstall.apkovl.tar.gz" -C "$stage" .
-chmod 0644 "$HTTP_ROOT/autoinstall.apkovl.tar.gz"
+# answers/ and done/ must stay traversable by nginx (docroot 0750
+# below gates other local users); watcher (root) writes done/.
+chmod 0755 "$HTTP_ROOT/answers" "$HTTP_ROOT/done"
+chmod 0644 "$HTTP_ROOT/boot.ipxe" "$HTTP_ROOT/health.txt"
+# After the a+rX above (alpine tree, TFTP): answers + apkovl are the
+# hash-bearing served files.
+secure_served "$HTTP_ROOT"/answers/*.answers "$HTTP_ROOT/autoinstall.apkovl.tar.gz"
 
 backup_if_present() {
     local file=$1
     if [ -e "$file" ]; then
         cp -a "$file" "$file.bak.$(date +%Y%m%d%H%M%S)"
+        ls -t "$file".bak.* 2>/dev/null | tail -n +4 | while read -r f; do rm -f "$f"; done
     fi
 }
 
@@ -343,6 +478,9 @@ UNIT
 systemctl daemon-reload
 
 log "Starting services"
+if [ "${ALLOW_INSTALL:-0}" = 1 ] && ls "$HTTP_ROOT"/done/* >/dev/null 2>&1; then
+    echo "WARNING: done markers exist in $HTTP_ROOT/done - those MACs will boot local disk, not reinstall. Delete the marker to reinstall."
+fi
 systemctl enable dnsmasq nginx alpine-pxe-watcher >/dev/null
 systemctl restart dnsmasq nginx alpine-pxe-watcher
 curl -fsS "http://$PXE_IP:$HTTP_PORT/health.txt" >/dev/null
@@ -356,6 +494,9 @@ curl -fL --retry 3 -o "$HTTP_ROOT/boot-media/ipxe.dsk" https://boot.ipxe.org/ipx
 curl -fL --retry 3 -o "$HTTP_ROOT/boot-media/ipxe.iso" https://boot.ipxe.org/ipxe.iso || \
     echo "WARN: ipxe.iso download failed"
 chmod -R a+rX "$HTTP_ROOT/boot-media" 2>/dev/null || true
+# Re-apply after that a+rX (scoped to boot-media, but keep the
+# hash-bearing files and docroot secured regardless).
+secure_served "$HTTP_ROOT"/answers/*.answers "$HTTP_ROOT/autoinstall.apkovl.tar.gz"
 
 cat <<EOF
 
@@ -364,18 +505,20 @@ PXE server is up:
   Answers     : $HTTP_ROOT/answers/default.answers
   TFTP root   : $TFTP_ROOT
 
-Before PXE-booting the target, edit the answers file:
-  1. User/password already set from switch.sh --user/--password.
-  2. Check TARGET_DISK / DISKOPTS / ERASE_DISKS (/dev/sda, /dev/nvme0n1, ...).
-     That disk will be erased completely.
-  3. Set ALLOW_GENERIC_INSTALL=1, or copy the file to
-     $HTTP_ROOT/answers/<target-mac>.answers instead.
+User/password and disk already set from switch.sh --user/--password
+and --disk: TARGET_DISK / DISKOPTS / ERASE_DISKS all point at
+/dev/$TARGET_DISK, which will be erased completely on install.
+ALLOW_GENERIC_INSTALL=$ALLOW_INSTALL in the served answers
+(1 = any PXE-booted machine installs; 0 = probe, hash redacted to
+'!', generic install disabled - a MAC-specific
+answers/<target-mac>.answers would still install, with the locked
+'!' password, so use --install for a real install).
 
 Then PXE-boot the target and choose "Install Alpine" in the menu.
 EOF
 if [ "$ALPINE_ARCH" = x86 ]; then
     echo "32-bit build: BIOS PXE only, GRUB (i386-pc) on a DOS-labelled disk."
-    echo "Tuned for 512 MB RAM: rootflags=size=448M, mdev, 1 GB swap."
+    echo "Tuned for 512 MB RAM: rootflags=size=448M, mdev, swap scaled to RAM/disk (1 GB at 512 MB RAM)."
 else
     echo "UEFI note: the packaged ipxe.efi is unsigned, so disable Secure Boot"
     echo "on the target (or use a signed iPXE/shim build)."

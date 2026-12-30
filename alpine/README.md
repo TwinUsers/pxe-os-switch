@@ -16,7 +16,10 @@ How it works:
    OpenSSH, then reboots.
 
 Defaults in the answer file: hostname `alpine` (or `--hostname NAME`), UK keymap, Europe/London,
-DHCP IPv4 + IPv6 autoconfig on eth0 (or static IPv4 with `--ip`), main+community
+DHCP IPv4 + IPv6 autoconfig on the NIC that carried the install
+(post-install swaps the placeholder `eth0` in
+`/etc/network/interfaces` for the default-route interface, keeping
+DHCP or the static `--ip` values), main+community
 repos, chrony, admin user/password from switch.sh `--user`/`--password`
 (both required, no default user or baked-in hash),
 extra packages `curl vim`, passwordless `doas` for `wheel`, root password
@@ -44,15 +47,21 @@ ports if ufw is active, and starts the services.
 
 ## 2. Configure the install
 
-Edit the served answer file (path printed by the setup script, default
-`/srv/alpine-pxe/www/answers/default.answers`):
+Via switch.sh, setup rewrites the served answer file (default
+`/srv/alpine-pxe/www/answers/default.answers`) on every run: user,
+password hash, hostname, networking and disk. In particular:
 
-- Replace `REPLACE_WITH_SSH_PUBLIC_KEY` with your SSH public key.
-- Check `TARGET_DISK`, `DISKOPTS` and `ERASE_DISKS`. **That disk is erased
-  completely.** Use `/dev/nvme0n1` etc. if needed; all three must agree.
-- Set `ALLOW_GENERIC_INSTALL=1` to let any PXE-booted machine use this file,
-  or leave it `0` and copy the file to `answers/<target-mac>.answers`
-  (lowercase, e.g. `aa:bb:cc:dd:ee:ff.answers`) so only that machine installs.
+- `--disk NAME` (default `sda`) sets `TARGET_DISK`, `DISKOPTS` and
+  `ERASE_DISKS` together to `/dev/<disk>`. **That disk is erased
+  completely.**
+- `--install` sets `ALLOW_GENERIC_INSTALL=1` and renders the real
+  password hash. Without it (probe), `ALLOW_GENERIC_INSTALL=0` and
+  every served answers file carries `!` (locked) instead of the real
+  hash — including a MAC-specific `answers/<target-mac>.answers`
+  kept from an install run, which would still install in probe mode
+  but with the locked password. Use `--install` for a real install.
+- Editing the served file by hand still works for other settings,
+  but the fields above are overwritten on the next setup run.
 
 The installer refuses to run if a placeholder remains, the disk fields
 disagree, the target is a partition, is mounted, or is under 1 GB. It prints
@@ -80,11 +89,20 @@ Notes:
   3Com 3C920 NIC, IDE disk): the kernel line sets `rootflags=size=448M`
   because Alpine's diskless rootfs defaults to 50% of RAM, which is too
   small for the ~250 MB x86 modloop. The answer file uses `mdev` instead
-  of udev, installs no extra packages, and creates 1 GB swap. It will be
+  of udev, installs no extra packages, and swap is scaled at install
+  time (2x RAM, clamped 512–2048 MB and to a quarter of the disk;
+  1 GB at 512 MB RAM). It will be
   tight and slow, but the installed system itself is light. Enable PXE /
   network boot for the integrated NIC in the BIOS (F12 boot menu).
-- The answer file travels over plain HTTP on the LAN. It contains only a
-  public key by default; do not put passwords/hashes in it on an untrusted LAN.
+- The answer file travels over plain HTTP on the LAN and contains the
+  password hash in install mode (`!` in probe). LAN only. On the
+  server, the answers files and `autoinstall.apkovl.tar.gz` are
+  `0640 root:<nginx user>` and the HTTP docroot
+  `0750 root:<nginx user>`; kernel/initramfs/modloop/`boot.ipxe`
+  stay `0644`/`a+rX`, TFTP `a+rX`. The done-marker watcher runs as
+  root and nginx only reads `done/<mac>`, so no group-write is needed.
+- The netboot tarball is verified against its published `.sha256`
+  before extraction; a mismatch aborts setup.
 - 32-bit x86 netboot only ships the `lts` kernel (no `virt` flavour).
 - Troubleshooting: `journalctl -u dnsmasq -f` on the server shows PXE requests;
   the boot menu also has a live-only option that boots Alpine without installing.

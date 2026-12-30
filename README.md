@@ -100,7 +100,8 @@ may still race it for that one machine (see
   NetBSD/OpenBSD/Alpine/Debian i386 suit much smaller/older machines.
 - Internet access from the target for Arch (pacstrap), the kickstart
   family, NixOS, and Ubuntu (ISO fetch) — packages come from mirrors.
-- The install targets the first/only disk. On multi-disk machines,
+- The install targets the first/only disk - except Fedora/Rocky/Alma/
+  CentOS kickstarts, whose `clearpart --all` erases **all** disks. On multi-disk machines,
   probe first and check which disk the installer sees.
 
 ## Quick start
@@ -156,12 +157,20 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 | `--gateway A.B.C.D` | IPv4 | detected default route | Gateway/DNS for static `--ip` installs |
 | `--ssh-key FILE` | public key file | none | Key installed in admin user's `~/.ssh/authorized_keys` |
 | `--ssh-password-auth` | `yes` \| `no` | `yes` | `no` = key-only SSH login (requires `--ssh-key`) |
+| `--disk NAME` | `sda` `nvme0n1` `vda` (NetBSD/OpenBSD: `wd0` `sd0`) | per OS (see below) | Disk to erase/install to. Kickstart OSes erase **all** disks unless `--disk` restricts them |
 | `--mac AA:BB:CC:DD:EE:FF` | MAC address | none | Target MAC. Required for NetBSD/OpenBSD (their dnsmasq serves DHCP only to that machine); ignored by other OSes |
 | `--server-ip A.B.C.D` | IPv4 | auto-detected | PXE server address (override detection, e.g. on a Pi) |
 | `--interface NAME` | interface | auto-detected | PXE server network interface (e.g. `eth0`) |
 | `PXE_IP` / `PXE_INTERFACE` (env) | IPv4 / interface | auto-detected | Env equivalents of `--server-ip` / `--interface` |
 
 \* Password is required one way or the other: `--password` or `PXE_PASSWORD`.
+
+Disk defaults without `--disk`: Debian/Alpine `sda`, Ubuntu subiquity's
+default disk, Arch/NixOS first non-removable disk, NetBSD autodetect
+(`sd0`/`wd0`/`ld0`), OpenBSD `sd0`, Proxmox candidate disk list. Fedora /
+Rocky / Alma / CentOS kickstarts erase **every** disk unless `--disk`
+restricts them to one — the switch warns when arming those without it.
+On NVMe/virtio targets pass `--disk nvme0n1` / `--disk vda`.
 
 `--release` accepts the versions each sub-kit supports, e.g. NetBSD
 `11.1`/`10.1`, Debian `12`/`13` or `bookworm`/`trixie`, Ubuntu
@@ -207,6 +216,10 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh nixos --user alice --install
 
 # Proxmox VE 9.3 (password becomes root password too)
 sudo PXE_PASSWORD='yourpass' ./switch.sh proxmox --user alice --install
+
+# NVMe/virtio target disk (kickstart OSes: also restricts the erase to it)
+sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch amd64 --disk nvme0n1 --install
+sudo PXE_PASSWORD='yourpass' ./switch.sh fedora --user alice --disk vda --install
 
 # With SSH key, hostname, UEFI forced
 sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch amd64 \
@@ -298,6 +311,20 @@ by the distro's shim.
 - **Key-only SSH** is available with `--ssh-key FILE
   --ssh-password-auth no`; the switch refuses `no` without a key so
   you cannot lock yourself out.
+- **Probe mode redacts the hash.** Served install configs contain a
+  locked placeholder instead of your password hash until you arm
+  `--install`; hash-bearing files are `0640 root:<nginx-user>` on the
+  server and the HTTP docroot is `0750`, so other local users cannot
+  read them. TFTP boot files stay world-readable (dnsmasq drops
+  privileges) and contain no secrets.
+- **Download checksums** are verified where upstream publishes them:
+  Alpine tarball, NetBSD sets, OpenBSD sets, Arch airootfs (CMS),
+  Debian netboot files, Fedora/Rocky/Alma/CentOS pxeboot files
+  (`.treeinfo` sha256), NixOS images (GitHub release asset digest),
+  Proxmox ISO (`SHA256SUMS`). TLS-only: iPXE binaries (no published
+  hashes) and Ubuntu's loose netboot kernel/initrd (no published sums
+  for those files; the ISO it points at is checked against the
+  release `SHA256SUMS`).
 - **Probe before install.** `--install` arms an unattended disk erase
   for whatever PXE-boots next (any machine, for the proxyDHCP OSes).
   Arm it only when the intended target is about to boot, and switch

@@ -17,11 +17,15 @@ How it works:
 2. TFTP loads pxeboot, `etc/boot.conf` loads `bsd.rd`.
 3. Install mode: autoinstall fetches `http://<server>/install.conf`
    (port 80 - autoinstall hardcodes it, so this kit's nginx listens
-   on 80, not 8080) and installs unattended: whole-disk MBR,
-   autopartition layout, sets (bsd, bsd.mp, base/man +
-   local site set) over HTTP from this server, verified against
-   SHA256.sig by the installer. Probe mode serves no install.conf,
-   so you get the interactive installer, disk untouched.
+   on 80, not 8080) and installs unattended: whole-disk MBR on the
+   root disk (`--disk sd0`/`wd0`/... via switch.sh, default `sd0`),
+   autopartition layout (OpenBSD's autopartitioning scales the swap
+   partition itself - no fixed swap size in this kit), sets (bsd,
+   bsd.mp, base/man + local site set) over HTTP from this server.
+   Probe mode boots plain `pxeboot` (no `auto_install`), so you get
+   the interactive installer, disk untouched; `install.conf` is
+   still served but with the password hash redacted to `!` (locked
+   root/user) - do not pick (A)utoinstall by hand in probe mode.
 4. Installed system: hostname `openbsd` (or `--hostname NAME`), DHCP IPv4 + IPv6 autoconf,
    sshd on, root ssh login off, admin user (from switch.sh --user,
    required) in wheel with your password (bcrypt hash generated at
@@ -32,9 +36,24 @@ How it works:
 After install, switch back to probe (or disable PXE-first boot):
 with `--install` still armed, a PXE boot reinstalls and erases again.
 
-Caveats: not hardware-tested. First disk is the installer's default
-root disk; multi-disk targets, probe first and check. install.conf
-contains the password hash over plain HTTP - LAN only.
+Caveats: not hardware-tested. Default root disk is `sd0`
+(`--disk NAME` to change); multi-disk targets, probe first and
+check. In install mode install.conf contains the password hash
+over plain HTTP - LAN only (redacted to `!` in probe).
+
+Network/checksums/permissions: the install-time lease is derived
+from the detected LAN prefix (switch.sh passes
+`PXE_PREFIXLEN`/`PXE_NETMASK`/`PXE_SUBNET`, overriding config.env's
+/24 fallback) as network+201 for prefixes up to /24; on a smaller
+subnet (>/24) or if network+201 collides with the server/gateway,
+setup refuses and asks for a `TARGET_IP=<free address>` environment
+override. Every downloaded file (pxeboot, bsd.rd, bsd, bsd.mp and
+the set tarballs) is SHA256-verified on the server against
+`SHA256.sig` (a missing entry is fatal); the locally built site set
+is unsigned, hence install.conf's "Continue without verification =
+yes". Served `install.conf` is 0640 root:nginx-user under a 0750
+docroot; sets/kernels are 0644 and TFTP is world-readable (dnsmasq
+drops privileges).
 
 Minimal sets only, sshd enabled at boot with password login for the admin user.
 

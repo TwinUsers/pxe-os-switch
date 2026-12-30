@@ -2,21 +2,29 @@
 # OpenBSD PXE install server on Debian/Ubuntu: dnsmasq (DHCP for the
 # target only + TFTP pxeboot/bsd.rd) and nginx on port 80 (install.conf
 # + sets). autoinstall(8) fetches http://<next-server>/install.conf, so
-# HTTP must be port 80. Probe: DHCP filename "pxeboot", no install.conf
-# served -> interactive installer, disk untouched. Install: filename
+# HTTP must be port 80. Probe: DHCP filename "pxeboot" and install.conf served with the
+# password hash redacted to '!' -> interactive installer, disk
+# untouched. Install: filename
 # "auto_install" (symlink to pxeboot) -> unattended autoinstall.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ADMIN_USER_ENV=${ADMIN_USER:-}
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
+PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
+PXE_SUBNET_ENV=${PXE_SUBNET:-}; TARGET_IP_ENV=${TARGET_IP:-}; TARGET_DISK_ENV=${TARGET_DISK:-}
+ALLOW_INSTALL_ENV=${ALLOW_INSTALL:-}
 # shellcheck disable=SC1091
 . "$script_dir/config.env"
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 # --hostname (env) wins over config.env default.
 [ -n "$HOSTNAME_ENV" ] && HOSTNAME=$HOSTNAME_ENV
-PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
-TARGET_IP=${TARGET_IP:-$(echo "$PXE_SUBNET" | sed 's/\.0$/.201/')}
+# Detected LAN prefix from switch.sh overrides config.env's /24.
+PXE_NETMASK=${PXE_NETMASK_ENV:-$PXE_NETMASK}
+PXE_PREFIXLEN=${PXE_PREFIXLEN_ENV:-${PXE_PREFIXLEN:-}}
+PXE_SUBNET=${PXE_SUBNET_ENV:-${PXE_SUBNET:-}}
+# Install-time lease (derived below: network+201; TARGET_IP overrides).
+TARGET_IP=${TARGET_IP_ENV:-${TARGET_IP:-}}
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
 # --ip static IPv4 from switch.sh (empty = DHCP, as before). IPv6 stays
@@ -38,6 +46,15 @@ fi
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (switch.sh --user)" >&2; exit 1; }
 [ -n "${PASSWORD_HASH_BCRYPT:-}" ] || { echo "ERROR: PASSWORD_HASH_BCRYPT required (switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
 ADMIN_PASSWORD_HASH=$PASSWORD_HASH_BCRYPT
+# Probe redaction: the real hash is served only in install mode; in
+# probe mode install.conf carries '!' (locked root/user passwords).
+# Probe still boots plain pxeboot (no auto_install), so autoinstall is
+# not triggered - do not pick (A)utoinstall by hand in probe mode.
+ALLOW_INSTALL=${ALLOW_INSTALL_ENV:-${ALLOW_INSTALL:-0}}
+[ "$ALLOW_INSTALL" = 1 ] || ADMIN_PASSWORD_HASH='!'
+# --disk (TARGET_DISK): native name; default sd0 (install.conf answer).
+TARGET_DISK=${TARGET_DISK_ENV:-${TARGET_DISK:-sd0}}
+echo "$TARGET_DISK" | grep -qE '^[a-z]+[0-9]+$' || { echo "ERROR: TARGET_DISK must be a native disk name like sd0 or wd0 (got: $TARGET_DISK)" >&2; exit 1; }
 # --ssh-key / --ssh-password-auth from switch.sh (optional).
 SSH_PUBKEY=${SSH_PUBKEY:-}
 SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-yes}
@@ -47,9 +64,77 @@ if [ "$SSH_PASSWORD_AUTH" = no ] && [ -z "$SSH_PUBKEY" ]; then
 fi
 if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=false; fi
 [ -n "${RELEASE:-}" ] && OPENBSD_VERSION=$RELEASE
-ALLOW_INSTALL=${ALLOW_INSTALL:-0}
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
+# LAN prefix helpers: PXE_PREFIXLEN/PXE_NETMASK/PXE_SUBNET from switch.sh
+# (detected from the server interface) override config.env's /24 default.
+valid_ipv4() {
+    echo "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+    local IFS=. o
+    # shellcheck disable=SC2086
+    for o in $1; do [ "$o" -le 255 ] || return 1; done
+}
+ip_int() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (a << 24) | (b << 16) | (c << 8) | d )); }
+int_ip() { echo "$(( ($1 >> 24) & 255 )).$(( ($1 >> 16) & 255 )).$(( ($1 >> 8) & 255 )).$(( $1 & 255 ))"; }
+prefix_to_netmask() {
+    if [ "$1" -eq 0 ]; then echo 0.0.0.0;
+    else int_ip $(( (4294967295 << (32 - $1)) & 4294967295 )); fi
+}
+netmask_to_prefix() {
+    local m inv p=0
+    m=$(ip_int "$1"); inv=$(( (~m) & 4294967295 ))
+    [ $(( inv & (inv + 1) )) -eq 0 ] || return 1
+    while [ "$m" -ne 0 ]; do p=$((p + (m & 1))); m=$((m >> 1)); done
+    echo "$p"
+}
+derive_lan() {
+    valid_ipv4 "$PXE_IP" || die "PXE_IP is not a valid IPv4 address: $PXE_IP"
+    if [ -n "$PXE_PREFIXLEN" ]; then
+        case "$PXE_PREFIXLEN" in *[!0-9]*|'') die "PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)" ;; esac
+        PXE_PREFIXLEN=$((10#$PXE_PREFIXLEN))
+        [ "$PXE_PREFIXLEN" -le 32 ] || die "PXE_PREFIXLEN must be 0-32 (got: $PXE_PREFIXLEN)"
+        PXE_NETMASK=$(prefix_to_netmask "$PXE_PREFIXLEN")
+    else
+        valid_ipv4 "$PXE_NETMASK" || die "PXE_NETMASK is not a valid IPv4 netmask: $PXE_NETMASK"
+        PXE_PREFIXLEN=$(netmask_to_prefix "$PXE_NETMASK") || die "PXE_NETMASK is not a contiguous netmask: $PXE_NETMASK"
+    fi
+    if [ -n "$PXE_SUBNET" ]; then
+        valid_ipv4 "$PXE_SUBNET" || die "PXE_SUBNET is not a valid IPv4 address: $PXE_SUBNET"
+    else
+        PXE_SUBNET=$PXE_IP
+    fi
+    PXE_SUBNET=$(int_ip $(( $(ip_int "$PXE_SUBNET") & $(ip_int "$PXE_NETMASK") )))
+}
+# Install-time lease: network+201 when the prefix allows it (<= /24);
+# TARGET_IP env overrides. Collisions with server/gateway/network/
+# broadcast are fatal rather than handing out a broken lease.
+derive_target_ip() {
+    local network broadcast candidate
+    network=$(ip_int "$PXE_SUBNET")
+    broadcast=$(( network | ((~$(ip_int "$PXE_NETMASK")) & 4294967295) ))
+    if [ -z "$TARGET_IP" ]; then
+        if [ "$PXE_PREFIXLEN" -gt 24 ]; then
+            die "LAN prefix /$PXE_PREFIXLEN is too small to derive the install-time lease (network+201); set TARGET_IP=<free address in $PXE_SUBNET/$PXE_PREFIXLEN> in the environment and re-run"
+        fi
+        TARGET_IP=$(int_ip $((network + 201)))
+    fi
+    valid_ipv4 "$TARGET_IP" || die "TARGET_IP is not a valid IPv4 address: $TARGET_IP"
+    candidate=$(ip_int "$TARGET_IP")
+    if [ "$candidate" -le "$network" ] || [ "$candidate" -ge "$broadcast" ]; then
+        die "install-time target IP $TARGET_IP is outside $PXE_SUBNET/$PXE_PREFIXLEN or its network/broadcast address; set TARGET_IP=<free address> in the environment and re-run"
+    fi
+    if [ "$TARGET_IP" = "$PXE_IP" ] || { [ -n "$GATEWAY_IP" ] && [ "$TARGET_IP" = "$GATEWAY_IP" ]; }; then
+        die "install-time target IP $TARGET_IP collides with server/gateway; set TARGET_IP=<free address> in the environment and re-run"
+    fi
+}
+# Served-file permissions: hash-bearing files 0640 root:nginx-user and
+# the HTTP docroot 0750 (after chmod -R a+rX for kernels/sets/TFTP,
+# which dnsmasq's dropped-privilege TFTP needs world-readable).
+NGINX_USER=$(awk '$1=="user"{v=$2; sub(/;$/,"",v); print v; exit}' /etc/nginx/nginx.conf 2>/dev/null); NGINX_USER=${NGINX_USER:-www-data}; id "$NGINX_USER" >/dev/null 2>&1 || NGINX_USER=www-data
+secure_served() { for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_USER" "$f" 2>/dev/null || true; chmod 0640 "$f"; done; chown "root:$NGINX_USER" "$HTTP_ROOT" 2>/dev/null || true; chmod 0750 "$HTTP_ROOT"; }
+# Keep only the newest 3 timestamped backups of a config file.
+prune_baks() { ls -t "$1".bak.* 2>/dev/null | tail -n +4 | while IFS= read -r old; do rm -f "$old"; done || true; }
+
 ARCH=${ARCH:-amd64}
 case "$ARCH" in i386|amd64) ;; *) die "ARCH must be i386 or amd64 (got: $ARCH)" ;; esac
 case "${FIRMWARE:-auto}" in
@@ -62,8 +147,11 @@ case "$ALLOW_INSTALL" in 0|1) ;; *) die "ALLOW_INSTALL must be 0 or 1" ;; esac
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
 TARGET_MAC=${TARGET_MAC:-}
 [ -n "$TARGET_MAC" ] || die "TARGET_MAC not set: pass --mac to switch.sh (dnsmasq serves DHCP only to that MAC)"
+derive_lan
+derive_target_ip
 ip link show dev "$PXE_INTERFACE" >/dev/null 2>&1 || die "interface $PXE_INTERFACE not found"
 ip -4 addr show dev "$PXE_INTERFACE" | grep -qw "$PXE_IP" || die "$PXE_IP is not assigned to $PXE_INTERFACE"
+case "$OPENBSD_VERSION" in [0-9]*.[0-9]*) ;; *) die "RELEASE must look like 8.0 (got: $OPENBSD_VERSION)" ;; esac
 
 log "Installing dnsmasq and nginx"
 export DEBIAN_FRONTEND=noninteractive
@@ -87,10 +175,23 @@ for set in $OPENBSD_SETS; do
     curl -fL --retry 3 -o "$sets_dir/${set}${ver_token}.tgz" "$base/${set}${ver_token}.tgz"
     set_files="${set}${ver_token}.tgz $set_files"
 done
-# Verify sets against SHA256.sig hashes (signify check happens on target).
-for f in bsd bsd.mp; do
-    expected=$(grep -o "SHA256 ($f) = [0-9a-f]*" "$sets_dir/SHA256.sig" | awk '{print $4}')
-    [ -z "$expected" ] || [ "$(sha256sum "$sets_dir/$f" | awk '{print $1}')" = "$expected" ] || die "SHA256 mismatch for $f"
+# Verify every downloaded file (pxeboot, bsd.rd, kernels, sets)
+# against the hashes in SHA256.sig; a missing entry is fatal. The
+# locally built site set is not in SHA256.sig (unsigned), which is why
+# install.conf answers "Continue without verification = yes".
+verify_sha256() { # $1=file $2=name-in-SHA256.sig
+    local expected actual
+    expected=$(awk -v f="$2" '$1 == "SHA256" && $2 == "(" f ")" {print $4}' "$sets_dir/SHA256.sig")
+    [ -n "$expected" ] || die "no SHA256 entry for $2 in SHA256.sig"
+    actual=$(sha256sum "$1" | awk '{print $1}')
+    [ "$actual" = "$expected" ] || die "SHA256 mismatch for $2"
+    echo "SHA256 ok: $2"
+}
+verify_sha256 "$TFTP_ROOT/pxeboot" pxeboot
+verify_sha256 "$TFTP_ROOT/bsd.rd" bsd.rd
+for f in bsd bsd.mp; do verify_sha256 "$sets_dir/$f" "$f"; done
+for set in $OPENBSD_SETS; do
+    verify_sha256 "$sets_dir/${set}${ver_token}.tgz" "${set}${ver_token}.tgz"
 done
 if [ "$ALLOW_INSTALL" = 1 ]; then bootfile=auto_install; else bootfile=pxeboot; fi
 # site set: install.site (doas + UK keyboard), built locally.
@@ -105,6 +206,7 @@ render() {
         -e "s|__HTTP_PORT__|$(sed_escape "$HTTP_PORT")|g" \
         -e "s|__TARGET_MAC__|$(sed_escape "$TARGET_MAC")|g" \
         -e "s|__TARGET_IP__|$(sed_escape "$TARGET_IP")|g" \
+        -e "s|__TARGET_DISK__|$(sed_escape "$TARGET_DISK")|g" \
         -e "s|__GATEWAY_IP__|$(sed_escape "$GATEWAY_IP")|g" \
         -e "s|__DNS_IP__|$(sed_escape "$DNS_IP")|g" \
         -e "s|__IPV4_ANSWER__|$(sed_escape "$IPV4_ANSWER")|g" \
@@ -130,15 +232,15 @@ chmod 0755 "$site_stage/install.site"
 tar -czf "$sets_dir/site${ver_token}.tgz" -C "$site_stage" install.site
 
 log "Rendering configs (bootfile=$bootfile)"
-if [ "$ALLOW_INSTALL" = 1 ]; then
-    render "$script_dir/templates/install.conf.in" "$HTTP_ROOT/install.conf"
-    chmod 0644 "$HTTP_ROOT/install.conf"
-else
-    rm -f "$HTTP_ROOT/install.conf"
-fi
+# install.conf is always rendered; in probe mode its password hash is
+# redacted to '!' and the bootfile is plain pxeboot, so autoinstall
+# does not trigger (do not choose (A)utoinstall by hand in probe).
+render "$script_dir/templates/install.conf.in" "$HTTP_ROOT/install.conf"
 chmod -R a+rX "$TFTP_ROOT" "$HTTP_ROOT"
+secure_served "$HTTP_ROOT/install.conf"
 mkdir -p /etc/dnsmasq.d
 [ -e /etc/dnsmasq.d/openbsd-pxe.conf ] && cp -a /etc/dnsmasq.d/openbsd-pxe.conf "/etc/dnsmasq.d/openbsd-pxe.conf.bak.$(date +%Y%m%d%H%M%S)"
+prune_baks /etc/dnsmasq.d/openbsd-pxe.conf
 render "$script_dir/templates/dnsmasq-openbsd-pxe.conf.in" /etc/dnsmasq.d/openbsd-pxe.conf
 if [ -d /etc/nginx/sites-available ]; then
     render "$script_dir/templates/nginx-openbsd-pxe.conf.in" /etc/nginx/sites-available/openbsd-pxe
@@ -157,9 +259,10 @@ systemctl enable dnsmasq nginx >/dev/null
 systemctl restart dnsmasq nginx
 cat <<EOF
 
-OpenBSD $OPENBSD_VERSION $ARCH PXE server is up (ALLOW_INSTALL=$ALLOW_INSTALL, user=$ADMIN_USER).
+OpenBSD $OPENBSD_VERSION $ARCH PXE server is up (ALLOW_INSTALL=$ALLOW_INSTALL, user=$ADMIN_USER, disk=$TARGET_DISK, lease $TARGET_IP on $PXE_SUBNET/$PXE_PREFIXLEN).
 PXE-boot the target (BIOS mode). Probe: interactive installer, disk
-untouched. Install: autoinstall erases the first disk, installs sets
+untouched (install.conf served with redacted '!' hash; do not pick
+(A)utoinstall by hand). Install: autoinstall erases $TARGET_DISK, installs sets
 from this server, reboots. Watch: journalctl -u dnsmasq -f and
 /var/log/nginx/access.log. After install switch back to probe, or a
 PXE-first target will reinstall itself.

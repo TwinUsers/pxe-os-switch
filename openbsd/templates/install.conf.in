@@ -11,6 +11,7 @@ Setup a user = __ADMIN_USER__
 Password for user = __ADMIN_PASSWORD_HASH__
 Public ssh key for user = __SSH_PUBKEY__ __SSH_KEY_LINE__
 What timezone are you in = __TIMEZONE__
+Which disk is the root disk = __TARGET_DISK__
 Use (W)hole disk MBR, whole disk (G)PT, (O)penBSD area or (E)dit = W
 Location of sets = http
 HTTP Server = __PXE_IP__

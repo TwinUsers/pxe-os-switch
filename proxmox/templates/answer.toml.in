@@ -1,5 +1,6 @@
 # Proxmox VE automated installation answer file.
-# Served over plain HTTP on the LAN; contains the root password hash.
+# Served over plain HTTP on the LAN; in install mode it contains the
+# root password hash (redacted to '!' in probe mode).
 # NOTE: Proxmox's admin is root. root-password-hashed is the password
 # given to switch.sh; the [first-boot] script additionally creates the
 # --user account with the same password and sudo.
@@ -39,8 +40,9 @@ __STATIC_ONLY__filter.ID_NET_NAME = "e*"
 [disk-setup]
 filesystem = "ext4"
 # Candidate disks, first usable one wins. ERASES that disk completely.
-# Multi-disk target: check this list against the machine first (probe).
-disk-list = ["sda", "nvme0n1", "vda", "sdb", "nvme1n1"]
+# switch.sh --disk NAME makes this exactly ["NAME"]; without it the
+# candidate list below is used - multi-disk target: probe first.
+disk-list = __DISK_LIST__
 
 [first-boot]
 source = "from-url"

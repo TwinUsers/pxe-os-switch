@@ -38,7 +38,7 @@ log() { printf '\n==> %s\n' "$*"; }
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
 case "$ARCH" in
     amd64) ;;
-    i386) die "Ubuntu dropped i386 after 18.04; no i386 netboot/autoinstall exists for 24.04. Use ARCH=amd64 (needs a 64-bit CPU - the GX150 Pentium III cannot run this)." ;;
+    i386) die "Ubuntu dropped i386 after 18.04; no i386 netboot/autoinstall exists for 24.04. Use ARCH=amd64 (needs a 64-bit CPU - the target old 32-bit CPU cannot run this)." ;;
     *) die "unsupported ARCH=$ARCH (only amd64)" ;;
 esac
 case "$ALLOW_INSTALL" in 0|1) ;; *) die "ALLOW_INSTALL must be 0 or 1" ;; esac

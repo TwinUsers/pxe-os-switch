@@ -1,5 +1,5 @@
 #!/bin/sh
-# NetBSD unattended install for the GX150. Runs in the INSTALL ramdisk shell.
+# NetBSD unattended install for the target. Runs in the INSTALL ramdisk shell.
 # ERASES wd0 completely when ALLOW_INSTALL=1.
 set -u
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
@@ -102,7 +102,7 @@ chroot /mnt usermod -p '__ADMIN_PASSWORD_HASH__' __ADMIN_USER__ || die "setting 
 cp /mnt/usr/mdec/boot /mnt/boot
 cat > /mnt/boot.cfg <<EOF
 timeout=3
-banner=NetBSD __NETBSD_VERSION__ on GX150
+banner=NetBSD __NETBSD_VERSION__ on target
 menu=Boot NetBSD:boot netbsd
 menu=Boot single user:boot netbsd -s
 EOF

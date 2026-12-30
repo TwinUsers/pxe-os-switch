@@ -25,9 +25,9 @@ autoconfig (no static IP), openssh-server. SSH to the DHCP address from
 your router's leases. User/password via switch.sh `--user`/`--password`
 (required, no defaults).
 
-GX150 note: bookworm i386 baseline is i686 with no SSE/SSE2 requirement
+target note: bookworm i386 baseline is i686 with no SSE/SSE2 requirement
 (SSE2 only became required for i386 userland in trixie, which has no i386
-installer anyway), so the Pentium III should run it. 512 MB RAM is tight
+installer anyway), so the old 32-bit CPU should run it. 512 MB RAM is tight
 for debian-installer but workable in text mode; the preseed avoids
-tasksel/desktops. amd64 will not boot on the GX150 at all (32-bit CPU) —
+tasksel/desktops. amd64 will not boot on the target at all (32-bit CPU) —
 that option is for other machines.

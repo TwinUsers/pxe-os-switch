@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NetBSD PXE install server on Debian/Ubuntu: dnsmasq (DHCP for the Dell
+# NetBSD PXE install server on Debian/Ubuntu: dnsmasq (DHCP for the target
 # only + TFTP pxeboot/INSTALL kernel) and nginx (sets + install script).
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -127,7 +127,7 @@ cat <<EOF
 NetBSD PXE server is up. ALLOW_INSTALL=$ALLOW_INSTALL user=$ADMIN_USER (installed system: DHCP IPv4 + IPv6 autoconfig)
 Watch progress: journalctl -u dnsmasq -u netbsd-pxe-watcher -f
 
-Blind install sequence on the Dell (keyboard only):
+Blind install sequence on the target (keyboard only):
   1. Power on, wait 10s, press F1, then F12 (network boot).
   2. Wait for the INSTALL kernel + sysinst to load (~1-2 min).
   3. Press Enter (language), Enter (keyboard unchanged).

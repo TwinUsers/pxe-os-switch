@@ -43,14 +43,14 @@ esac
 [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 
 [ "$os" = alpine ] && [ $arch_set = 0 ] && arch=amd64
-# Arch availability per OS. GX150 (Pentium III) can only run i386 builds.
+# Arch availability per OS.
 case "$os:$arch" in
   netbsd:amd64)
-    echo "$os kit is i386-only (built for the GX150)" >&2; exit 1;;
+    echo "$os kit is i386-only" >&2; exit 1;;
   ubuntu:i386)
     echo "Ubuntu dropped i386 after 18.04; use --arch amd64" >&2; exit 1;;
 esac
-[ "$arch" = amd64 ] && echo "NOTE: amd64 will not boot on the GX150 (Pentium III); for other machines."
+[ "$arch" = amd64 ] && echo "NOTE: amd64 needs a 64-bit CPU on the target."
 # Default releases; --release overrides.
 case "$os:$arch" in
   netbsd:*)  def=11.1;;   alpine:amd64) def=3.25.1;;  alpine:i386) def=3.18.12;;
@@ -60,7 +60,7 @@ esac
 release=${release:-$def}
 if [ "$os" = alpine ] && [ "$arch" = i386 ]; then
   case "$release" in 3.1[0-8].*|3.[0-9].*) ;;
-    *) echo "WARNING: Alpine $release needs SSE2; the GX150 Pentium III cannot run it (3.18.x is the last that can).";; esac
+    *) echo "WARNING: Alpine $release i386 needs SSE2 (3.18.x is the last release without it).";; esac
 fi
 
 # Password hashes from the required password; nothing baked into the kit.
@@ -133,7 +133,7 @@ ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac PXE_IP=$serve
 echo
 echo "PXE server now serves: $os/$arch release $release, user=$admin_user (probe=$([ $install = 1 ] && echo no || echo yes))"
 case "$os" in
-  netbsd) echo "Dell: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd ex0; ftp http://$server_ip:8080/i.sh; sh i.sh";;
+  netbsd) echo "Target: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd ex0; ftp http://$server_ip:8080/i.sh; sh i.sh";;
   alpine) echo "Target: PXE -> iPXE menu auto-starts Alpine $release/$arch installer after 10s.";;
   debian) echo "Target: PXE -> iPXE -> Debian installer ($([ $arch = i386 ] && echo '12 bookworm' || echo '13 trixie')).";;
   ubuntu) echo "Target: PXE -> iPXE -> Ubuntu 24.04 installer (needs 2GB+ RAM, fetches ISO).";;

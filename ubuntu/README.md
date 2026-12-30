@@ -2,8 +2,8 @@
 
 **amd64 only.** Ubuntu dropped i386 after 18.04, so there is no i386
 netboot/autoinstall for 24.04 — `ARCH=i386` makes setup refuse with that
-message. The GX150 (Pentium III, 32-bit) **cannot run this**; use it on a
-64-bit machine. For the GX150 use the NetBSD or Alpine kits.
+message. The target (old 32-bit CPU, 32-bit) **cannot run this**; use it on a
+64-bit machine. For the target use the NetBSD or Alpine kits.
 
 How it works:
 

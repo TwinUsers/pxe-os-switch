@@ -23,16 +23,15 @@ baked-in password/hash anywhere in the kit.
 | Debian | 12 bookworm | 13 trixie | iPXE + preseed |
 | Ubuntu | dropped after 18.04 | 24.04 LTS | iPXE + autoinstall |
 
-The GX150 (Pentium III, 512 MB) can only run the i386 builds; amd64 is for
-other machines. Debian 12 i386 has no SSE2 requirement, so it should run
-on the GX150. Alpine current needs SSE2, hence 3.18 (end-of-life, LAN
+i386 builds suit old 32-bit hardware; amd64 needs a 64-bit CPU.
+Debian 12 i386 has no SSE2 requirement. Alpine current needs SSE2, hence 3.18 (end-of-life, LAN
 only). Ubuntu's installer needs 2 GB+ RAM and fetches its ISO.
 
 Every install lands the same: the `--user` admin account with the
 password you gave, DHCP IPv4 + IPv6 autoconfig (SLAAC/DHCPv6), DNS from
 DHCP, sshd on, Europe/London. No static IP anywhere on the installed
 system — find the machine in your router's lease list to SSH in. (The
-NetBSD kit's dnsmasq still hands the Dell a fixed lease *during* PXE
+NetBSD kit's dnsmasq still hands the target a fixed lease *during* PXE
 install; that's install-time addressing only.) For an amd64 target that
 matches its NIC.
 
@@ -44,7 +43,7 @@ sudo PXE_PASSWORD='s3cret' ./switch.sh netbsd --user alice --install
 ```
 
 `--release` picks the version (defaults in the table): NetBSD `11.1`/`10.1`,
-Alpine `3.25.1` amd64 / `3.18.12` i386 (newer i386 needs SSE2, GX150 can't), Debian `12`/`13` or
+Alpine `3.25.1` amd64 / `3.18.12` i386 (newer i386 needs SSE2, target can't), Debian `12`/`13` or
 `bookworm`/`trixie`, Ubuntu `24.04`/`22.04`.
 
 Server IP/interface auto-detect from the default route; override with
@@ -57,4 +56,4 @@ install on whatever PXE-boots, no MAC needed.
 Probe first after every switch, then re-run with `--install`. 
 Per-OS details and caveats: each subfolder's README.md
 (netbsd also has INSTRUCTIONS.md). Only the NetBSD path is proven on the
-Dell; the rest are syntax/render-checked, not hardware-tested.
+hardware; the rest are syntax/render-checked, not hardware-tested.

@@ -1,15 +1,15 @@
-# NetBSD PXE autoinstall for Dell OptiPlex GX150 (512 MB)
+# NetBSD PXE autoinstall for target machine (512 MB)
 
-NetBSD 11.1 i386 instead of Alpine. The GX150 is well within NetBSD/i386
+NetBSD 11.1 i386 instead of Alpine. The target is well within NetBSD/i386
 support (i486 and up), and 512 MB is plenty — no RAM tuning needed.
 
 How it works:
 
-1. `dnsmasq` on the PXE server serves DHCP **only to the Dell's MAC**
+1. `dnsmasq` on the PXE server serves DHCP **only to the target's MAC**
    (static-only range, unknown clients ignored), because NetBSD's
    `pxeboot` needs a second DHCP reply naming the kernel, which
    proxyDHCP cannot supply. Your router keeps serving everything else.
-   If the router also answers the Dell, reserve the same fixed IP for
+   If the router also answers the target, reserve the same fixed IP for
    its MAC on the router so both agree.
 2. BIOS PXE loads `pxeboot_ia32.bin` over TFTP; pxeboot then loads
    `netbsd-INSTALL.gz` over TFTP (vendor class `NetBSD:i386:libsa`).
@@ -36,7 +36,7 @@ Watch progress with `journalctl -u dnsmasq -u netbsd-pxe-watcher -f`.
 BIOS: see `HEADLESS-BIOS.md` (NIC On w/MBA + PXE mode, MBA first in boot
 sequence, or blind F1+F12 with the keyboard plugged in).
 
-After install: SSH to the Dell's DHCP address (router leases) as the
+After install: SSH to the target's DHCP address (router leases) as the
 --user account with the password you gave switch.sh.
 Root has the same password as that user (NetBSD base has no doas/sudo),
 so `su -` from it works.

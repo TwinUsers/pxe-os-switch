@@ -76,7 +76,7 @@ Notes:
   `ipxe.efi` is x86_64-only, so it is not offered to 32-bit targets.
   A rare 32-bit UEFI (IA32) machine needs a `bin-i386-efi/ipxe.efi` build
   and EFI answer-file settings instead.
-- Tuned for 512 MB RAM (e.g. Dell OptiPlex GX150, Pentium III/Celeron,
+- Tuned for 512 MB RAM (e.g. target machine, old 32-bit CPU/Celeron,
   3Com 3C920 NIC, IDE disk): the kernel line sets `rootflags=size=448M`
   because Alpine's diskless rootfs defaults to 50% of RAM, which is too
   small for the ~250 MB x86 modloop. The answer file uses `mdev` instead
@@ -98,7 +98,7 @@ and on success the server marks that MAC done so later PXE boots go straight
 to the local disk. Delete `/srv/alpine-pxe/www/done/<mac>` to reinstall.
 GRUB, the kernel and a login prompt are also on serial COM1 at 115200.
 
-The one thing software cannot fix is the Dell BIOS. For a GX150 to PXE-boot
+The one thing software cannot fix is the target BIOS. For a target to PXE-boot
 headless, these must already be set (borrow a keyboard/monitor once if not):
 
 - Integrated Devices: Network Interface Controller = **On w/MBA**, with the

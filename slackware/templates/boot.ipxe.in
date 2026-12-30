@@ -1,0 +1,11 @@
+#!ipxe
+dhcp
+# Install-once: if the watcher marked this MAC done, boot local disk.
+imgfetch http://__PXE_IP__:__HTTP_PORT__/done/${mac} && goto local ||
+echo Slackware __RELEASE__ __ARCH__ installer (ALLOW_INSTALL=__ALLOW_INSTALL__)
+kernel http://__PXE_IP__:__HTTP_PORT__/bzImage __KERNEL_ARGS__
+initrd http://__PXE_IP__:__HTTP_PORT__/initrd.img
+boot
+:local
+echo Already installed; booting local disk. Delete done/${mac} on the server to reinstall.
+sanboot --no-describe --drive 0x80 || exit

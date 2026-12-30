@@ -1,0 +1,36 @@
+# pxe-os-switch hook, appended to the Slackware installer initrd as
+# /etc/profile.d/pxe-os-switch.sh (second cpio archive). Inert unless
+# the kernel command line carries pxeinstall=1 (install mode only;
+# probe boots the stock installer, disk untouched). Runs once, in the
+# background, while the installer's fake-login prompt waits.
+case " $(cat /proc/cmdline) " in
+  *" pxeinstall=1 "*) ;;
+  *) return 0 2>/dev/null || exit 0 ;;
+esac
+[ -f /tmp/.pxe-os-switch-started ] && { return 0 2>/dev/null || exit 0; }
+touch /tmp/.pxe-os-switch-started
+(
+  exec >/dev/console 2>&1
+  PXESERVER=
+  for arg in $(cat /proc/cmdline); do
+    case "$arg" in pxeserver=*) PXESERVER=${arg#pxeserver=} ;; esac
+  done
+  echo "pxe-os-switch: unattended Slackware install via $PXESERVER"
+  # Bring up networking ourselves (the installer's SeTnet needs nic=
+  # parameters we deliberately do not pass): dhcpcd on every wired
+  # interface, first lease wins.
+  for iface in $(ls /sys/class/net | grep -v '^lo$'); do
+    ip link set "$iface" up 2>/dev/null
+    dhcpcd -t 20 "$iface" >/dev/null 2>&1 &
+  done
+  n=0
+  while [ $n -lt 30 ]; do
+    ip -4 addr show scope global 2>/dev/null | grep -q 'inet ' && break
+    sleep 2; n=$((n+1))
+  done
+  if wget -q -O /tmp/install.sh "http://$PXESERVER/install.sh"; then
+    bash /tmp/install.sh
+  else
+    echo "pxe-os-switch: could not fetch install.sh from $PXESERVER"
+  fi
+) &

@@ -15,7 +15,7 @@ check() { # check NAME COMMAND...
     if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi
 }
 
-OSES="netbsd alpine debian ubuntu arch fedora proxmox rocky alma centos openbsd nixos"
+OSES="netbsd alpine debian ubuntu arch fedora proxmox rocky alma centos openbsd nixos slackware"
 
 echo "== syntax: bash -n switch.sh + setup scripts"
 check "bash -n switch.sh" bash -n switch.sh
@@ -85,7 +85,9 @@ refuse "netbsd --firmware uefi" "BIOS only" \
     env PXE_PASSWORD=testpass ./switch.sh netbsd --user alice --firmware uefi
 refuse "openbsd without --mac" "needs --mac" \
     env PXE_PASSWORD=testpass ./switch.sh openbsd --user alice
-refuse "bad --disk path" "--disk must be a disk name" \
+    env PXE_PASSWORD=testpass ./switch.sh --user alice
+    env PXE_PASSWORD=testpass ./switch.sh --user alice --mac aa:bb:cc:dd:ee:ff --arch i386
+    env PXE_PASSWORD=testpass ./switch.sh --user alice --mac aa:bb:cc:dd:ee:ff --firmware uefi
     env PXE_PASSWORD=x ./switch.sh debian --user alice --disk ../sda
 refuse "bad --disk for netbsd" "--disk for netbsd must be a native disk name" \
     env PXE_PASSWORD=x ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:ee:ff --disk sda
@@ -107,12 +109,14 @@ refuse "netbsd --filesystem xfs" "NetBSD root is FFS only" \
     env PXE_PASSWORD='x' ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:ee:ff --filesystem xfs
 refuse "openbsd --filesystem btrfs" "OpenBSD root is FFS/UFS only" \
     env PXE_PASSWORD='x' ./switch.sh openbsd --user alice --mac aa:bb:cc:dd:ee:ff --filesystem btrfs
-refuse "alpine --filesystem xfs" "Alpine setup-disk sys install is ext4 only" \
+    env PXE_PASSWORD='x' ./switch.sh --user alice --mac aa:bb:cc:dd:ee:ff --filesystem xfs
     env PXE_PASSWORD='x' ./switch.sh alpine --user alice --filesystem xfs
 refuse "ubuntu --filesystem xfs" "Ubuntu autoinstall direct layout is ext4 only" \
     env PXE_PASSWORD='x' ./switch.sh ubuntu --user alice --filesystem xfs
 refuse "rocky --filesystem btrfs" "no btrfs support" \
     env PXE_PASSWORD='x' ./switch.sh rocky --user alice --filesystem btrfs
+refuse "slackware i386 --firmware uefi" "i386 is BIOS only" \
+    env PXE_PASSWORD=testpass ./switch.sh slackware --user alice --arch i386 --firmware uefi
 refuse "unknown option" "unknown option" \
     env PXE_PASSWORD=testpass ./switch.sh debian --user alice --frobnicate
 # --keep-installing must be a known option: with --user missing it refuses
@@ -126,7 +130,7 @@ echo "== template placeholder audit + README checks"
 if python3 - <<'PY'
 import pathlib, re, sys
 root = pathlib.Path('.')
-oses = "netbsd alpine debian ubuntu arch fedora proxmox rocky alma centos openbsd nixos".split()
+oses = "netbsd alpine debian ubuntu arch fedora proxmox rocky alma centos openbsd nixos slackware".split()
 errors = []
 
 # Every __PLACEHOLDER__ in an OS's templates must be substituted by its

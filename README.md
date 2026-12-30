@@ -1,6 +1,6 @@
 # PXE OS Switch
 
-Install twelve different operating systems over PXE from one small Debian
+Install thirteen different operating systems over PXE from one small Debian
 server — pick an OS, PXE-boot the target, get a minimal system with SSH.
 
 `switch.sh` points the server at one OS installer at a time. Switching
@@ -15,8 +15,9 @@ or server IP. You supply the admin user and password on every run.
 
 ## Features
 
-- **Twelve OSes** from one server: NetBSD, Alpine, Debian, Ubuntu, Arch,
-  Fedora, Proxmox VE, Rocky, AlmaLinux, CentOS Stream, OpenBSD, NixOS
+- **Thirteen OSes** from one server: NetBSD, Alpine, Debian, Ubuntu, Arch,
+  Fedora, Proxmox VE, Rocky, AlmaLinux, CentOS Stream, OpenBSD, NixOS,
+  Slackware
 - **Probe / install modes** — probe boots the installer with the disk
   untouched; `--install` makes the next PXE boot erase and install
 - **Auto-revert to probe** — by default `--install` arms a completion
@@ -55,6 +56,7 @@ or server IP. You supply the admin user and password on every run.
 | CentOS Stream | dropped | 10 (9 avail.) | amd64 10 | iPXE + kickstart | 10 needs x86-64-v3 |
 | OpenBSD | 8.0 | 8.0 | amd64 8.0 | pxeboot + autoinstall | Needs `--mac`, BIOS only, HTTP port 80 |
 | NixOS | dropped | 26.11 | amd64 26.11 | iPXE + netboot script | One manual `curl` step on target |
+| Slackware | 15.0 (i586) | 15.0 | amd64 15.0 | iPXE + installer initrd script | i586: no SSE2 needed; packages from mirror |
 
 \* Ubuntu's default arch is not forced to amd64 in `switch.sh`, so pass
 `--arch amd64` explicitly (i386 is refused with a clear message).
@@ -83,7 +85,7 @@ syntax/render-checked, not hardware-tested — probe first.
 
 ### Router / DHCP
 
-For ten of the twelve OSes the kit's dnsmasq runs in **proxyDHCP**
+For eleven of the thirteen OSes the kit's dnsmasq runs in **proxyDHCP**
 mode: your router stays the DHCP server and hands out addresses as
 usual, while the kit only adds PXE boot information. They coexist
 without configuration changes.
@@ -105,7 +107,8 @@ may still race it for that one machine (see
   NixOS installers want 2 GB+; Proxmox wants 4 GB+ to install.
   NetBSD/OpenBSD/Alpine/Debian i386 suit much smaller/older machines.
 - Internet access from the target for Arch (pacstrap), the kickstart
-  family, NixOS, and Ubuntu (ISO fetch) — packages come from mirrors.
+  family, NixOS, Slackware, and Ubuntu (ISO fetch) — packages come
+  from mirrors.
 - The install targets the first/only disk - except Fedora/Rocky/Alma/
   CentOS kickstarts, whose `clearpart --all` erases **all** disks. On multi-disk machines,
   probe first and check which disk the installer sees.
@@ -142,7 +145,7 @@ reverts to probe automatically (see How it works), so a PXE-first
 target does not reinstall itself; PXE stays up, serving the probe
 installer. Pass `--keep-installing` with `--install` to stay armed
 instead, e.g. to install several machines one after another.
-Alpine/Arch/NixOS also keep a done-marker per MAC that boots the
+Alpine/Arch/NixOS/Slackware also keep a done-marker per MAC that boots the
 local disk instead; delete it to reinstall.
 
 ## Setup variables
@@ -152,7 +155,7 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 
 | Variable | Values | Default | Meaning |
 |---|---|---|---|
-| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` | — (required) | Installer to serve |
+| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` `slackware` | — (required) | Installer to serve |
 | `--user NAME` | username | — (required) | Admin user created on the installed system (sudo/doas via wheel) |
 | `--password PASS` | password | — (required*) | That user's password. Prefer `PXE_PASSWORD` env (below) |
 | `PXE_PASSWORD` (env) | password | — (required*) | Same as `--password`, kept out of shell history: `sudo PXE_PASSWORD='...' ./switch.sh ...` |
@@ -166,9 +169,9 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 | `--gateway A.B.C.D` | IPv4 | detected default route | Gateway/DNS for static `--ip` installs |
 | `--ssh-key FILE` | public key file | none | Key installed in admin user's `~/.ssh/authorized_keys` |
 | `--ssh-password-auth` | `yes` \| `no` | `yes` | `no` = key-only SSH login (requires `--ssh-key`) |
-| `--packages a,b` | comma list | none | Extra packages on top of minimal (names are per-OS: apt/dnf/apk/pacman/nixpkgs/pkgsrc/OpenBSD) |
+| `--packages a,b` | comma list | none | Extra packages on top of minimal (names are per-OS: apt/dnf/apk/pacman/nixpkgs/pkgsrc/OpenBSD/Slackware) |
 | `--timezone ZONE` | zoneinfo name | `Europe/London` | Installed system timezone |
-| `--keymap MAP` | `gb` `us` `de` ... | `gb` | Console keyboard map (`gb` maps to `uk` on Arch/NixOS/NetBSD/OpenBSD, `en-gb` on Proxmox) |
+| `--keymap MAP` | `gb` `us` `de` ... | `gb` | Console keyboard map (`gb` maps to `uk` on Arch/NixOS/NetBSD/OpenBSD/Slackware, `en-gb` on Proxmox) |
 | `--locale LOC` | `en_GB.UTF-8` style | `en_GB.UTF-8` | Installed system locale (Alpine/NetBSD/OpenBSD: `LANG` only, limited) |
 | `--domain NAME` | DNS domain | `lan` | DNS search domain / FQDN suffix (Proxmox FQDN, kickstart hostname FQDN) |
 | `--swap SIZE\|none` | `512M` `2G` `none` | scaled to disk/RAM | Swap size override; `none`/`0` = no swap |
@@ -194,7 +197,7 @@ builtin layout; kickstarts via `--noswap` + %post swapfile).
 Alpine/NetBSD/OpenBSD locale is a `LANG` export only.
 
 Disk defaults without `--disk`: Debian/Alpine `sda`, Ubuntu subiquity's
-default disk, Arch/NixOS first non-removable disk, NetBSD autodetect
+default disk, Arch/NixOS/Slackware first non-removable disk, NetBSD autodetect
 (`sd0`/`wd0`/`ld0`), OpenBSD `sd0`, Proxmox candidate disk list. Fedora /
 Rocky / Alma / CentOS kickstarts erase **every** disk unless `--disk`
 restricts them to one — the switch warns when arming those without it.
@@ -204,7 +207,7 @@ On NVMe/virtio targets pass `--disk nvme0n1` / `--disk vda`.
 `11.1`/`10.1`, Debian `12`/`13` or `bookworm`/`trixie`, Ubuntu
 `24.04`/`22.04`, Fedora `45`/`44`, Rocky/Alma `10`/`9`/`8`, CentOS
 Stream `10`/`9`, Proxmox `9.3`/`9.2`, NixOS `26.11`/`26.05`/`unstable`,
-Arch `latest`.
+Arch `latest`, Slackware `15.0`/`current`.
 
 ## Examples
 
@@ -227,6 +230,9 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh ubuntu --user alice --arch amd64 --inst
 # Arch (latest)
 sudo PXE_PASSWORD='yourpass' ./switch.sh arch --user alice --install
 
+# Slackware 15.0 (amd64; --arch i386 for 32-bit i586)
+sudo PXE_PASSWORD='yourpass' ./switch.sh slackware --user alice --install
+
 # Fedora 45 / Rocky 10 / AlmaLinux 10 / CentOS Stream 10
 sudo PXE_PASSWORD='yourpass' ./switch.sh fedora --user alice --install
 sudo PXE_PASSWORD='yourpass' ./switch.sh rocky --user alice --install
@@ -238,6 +244,7 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:e
 
 # OpenBSD 8.0 (needs target MAC)
 sudo PXE_PASSWORD='yourpass' ./switch.sh openbsd --user alice --mac aa:bb:cc:dd:ee:ff --install
+
 
 # NixOS 26.11 (then run the curl command it prints on the target)
 sudo PXE_PASSWORD='yourpass' ./switch.sh nixos --user alice --install
@@ -281,7 +288,7 @@ until you switch back to probe manually.
    answer file / install script) with your user, hash, hostname, and
    network choices, and serves them via TFTP + HTTP (port 8080;
    OpenBSD uses port 80 because its autoinstall hardcodes it).
-3. The target PXE-boots. For the ten proxyDHCP OSes, dnsmasq matches
+3. The target PXE-boots. For the eleven proxyDHCP OSes, dnsmasq matches
    the client architecture and chainloads iPXE — `undionly.kpxe` for
    BIOS, `ipxe.efi` for UEFI — and iPXE fetches the installer kernel
    and answers over HTTP. For NetBSD/OpenBSD, dnsmasq answers DHCP
@@ -323,7 +330,9 @@ the target in the mode you want and leave `auto`.
   `openssh-server` only; Arch pacstrap `base linux linux-firmware
   grub dhcpcd openssh sudo`; Fedora/Rocky/Alma/CentOS kickstart
   `@core` + `openssh-server` + `sudo`; Alpine base sys install +
-  openssh; NixOS base config + openssh, no extra packages. Proxmox VE
+  openssh; NixOS base config + openssh, no extra packages; Slackware
+  curated `a/` base + `ap/` sudo/slackpkg + `n/` networking/openssh.
+  Proxmox VE
   is the exception — full hypervisor stack by design.
 - **SSH access.** sshd installed and enabled at boot, password login
   for the admin user (plus your key if `--ssh-key` given), sudo/doas
@@ -333,7 +342,7 @@ the target in the mode you want and leave `auto`.
   IPv6 autoconfig (SLAAC/DHCPv6), DNS from DHCP — dhcpcd on
   NetBSD/Arch/NixOS, `hostname.<if>` dhcp+autoconf on OpenBSD, ifupdown
   on Alpine/Debian, netplan/networkd on Ubuntu, NetworkManager on
-  Fedora/Rocky/Alma/CentOS. `--ip` swaps DHCPv4 for a static address
+  Fedora/Rocky/Alma/CentOS, rc.inet1/dhcpcd on Slackware. `--ip` swaps DHCPv4 for a static address
   (gateway/DNS from the detected route); IPv6 stays autoconf.
 - **Hostname and timezone.** OS name by default (`--hostname` to
   override; NetBSD defaults to none and takes it from DHCP; Proxmox
@@ -377,7 +386,8 @@ by the distro's shim.
   Alpine tarball, NetBSD sets, OpenBSD sets, Arch airootfs (CMS),
   Debian netboot files, Fedora/Rocky/Alma/CentOS pxeboot files
   (`.treeinfo` sha256), NixOS images (GitHub release asset digest),
-  Proxmox ISO (`SHA256SUMS`). TLS-only: iPXE binaries (no published
+  Proxmox ISO (`SHA256SUMS`), Slackware kernel/initrd/packages
+  (`CHECKSUMS.md5`, GPG-verified on the server). TLS-only: iPXE binaries (no published
   hashes) and Ubuntu's loose netboot kernel/initrd (no published sums
   for those files; the ISO it points at is checked against the
   release `SHA256SUMS`).
@@ -424,6 +434,11 @@ by the distro's shim.
   after the disk in the boot order until that first boot has
   happened, or the target PXE-boots the still-armed installer again
   (with `--keep-installing`, switch back to probe manually as usual).
+- **Slackware** — 15.0 stable (or `--release current`); scripted
+  installpkg install from the official mirror, no dialog setup.
+  i386 is i586 (no SSE2), BIOS only; amd64 BIOS/UEFI with GRUB.
+  Packages are the release tree — `slackpkg upgrade-all` after
+  first boot for patches. Done-marker stops reinstall loops.
 - **NixOS** — there is no official netboot tarball, so the kit uses
   the nix-community netboot images (the same ones netboot.xyz uses).
   The live environment has no auto-run hook: after PXE boot, run the
@@ -461,7 +476,7 @@ afterwards where the distro ships one.
 target is PXE-first — the completion callback never arrived, or you
 used `--keep-installing`. Re-run the switch without `--install`
 (probe) to revert manually, or remove PXE from the boot order.
-Alpine/Arch/NixOS done-markers already boot the local disk for known
+Alpine/Arch/NixOS/Slackware done-markers already boot the local disk for known
 MACs; delete `/srv/<os>-pxe/www/done/<mac>` on the server to
 reinstall those.
 
@@ -533,7 +548,8 @@ pxe-os-switch/
 ├── alma/
 ├── centos/
 ├── openbsd/
-└── nixos/
+├── nixos/
+└── slackware/
 ```
 
 Each sub-kit's `setup-server.sh` can also be run directly, but

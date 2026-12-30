@@ -9,7 +9,7 @@
 #                          [--packages a,b] [--timezone ZONE] [--keymap MAP]
 #                          [--locale LOC] [--domain NAME] [--swap SIZE|none]
 #                          [--filesystem ext4|xfs|btrfs]
-#   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos
+#   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos | slackware
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk.
 #     By default the install is armed: the installer notifies the
@@ -31,13 +31,14 @@
 #   --ssh-password-auth yes|no: default yes; no = key-only SSH login
 #     (requires --ssh-key, so you cannot lock yourself out).
 #   --disk NAME: target disk to erase/install to (sda, nvme0n1, vda;
-#     NetBSD/OpenBSD native names wd0/sd0). Default per OS - see README.
+#     NetBSD/OpenBSD wd0/sd0). Default per OS.
 #     Kickstart OSes erase ALL disks unless --disk restricts them.
 #   --packages a,b: extra packages on top of the minimal install.
 #   --timezone/--keymap/--locale/--domain: defaults Europe/London, gb,
 #     en_GB.UTF-8, lan. --swap SIZE|none (512M, 2G; default scaled).
 #     --filesystem ext4|xfs|btrfs (default per OS; NetBSD/OpenBSD FFS/UFS
-#     only, Alpine/Ubuntu ext4 only, no btrfs on Rocky/CentOS/Alma<10).
+#     only, Alpine/Ubuntu ext4 only, no btrfs
+#     on Rocky/CentOS/Alma<10).
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
@@ -75,8 +76,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
-case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install] [--keep-installing]" >&2; exit 1;;
+case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware) ;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install] [--keep-installing]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -107,7 +108,7 @@ if [ "$ssh_password_auth" = no ] && [ -z "$ssh_pubkey" ]; then
   echo "--ssh-password-auth no requires --ssh-key (refusing to lock you out)" >&2; exit 1
 fi
 
-{ [ "$os" = alpine ] || [ "$os" = ubuntu ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ]; } && [ $arch_set = 0 ] && arch=amd64
+{ [ "$os" = alpine ] || [ "$os" = ubuntu ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ] || [ "$os" = slackware ]; } && [ $arch_set = 0 ] && arch=amd64
 # Arch availability per OS.
 case "$os:$arch" in
   proxmox:i386)
@@ -131,7 +132,7 @@ case "$os" in
   netbsd|openbsd)
     [ "$firmware" = uefi ] && fw_refuse "BIOS only (pxeboot + MBR install, both arches; UEFI PXE autoinstall is unverified here); boot the target in BIOS/CSM mode"
     ;;
-  alpine|debian)
+  alpine|debian|slackware)
     if [ "$arch" = i386 ] && [ "$firmware" = uefi ]; then
       fw_refuse "i386 is BIOS only here (UEFI chainload is x86_64 iPXE); --firmware uefi not supported"
     fi
@@ -150,7 +151,7 @@ esac
 case "$os:$arch" in
   netbsd:*)  def=11.1;;   alpine:amd64) def=3.25.1;;  alpine:i386) def=3.18.12;;
   debian:i386) def=12;;   debian:amd64) def=13;;
-  ubuntu:*)  def=24.04;;  arch:*) def=latest;;  fedora:*) def=45;;  rocky:*) def=10;;  alma:*) def=10;;  proxmox:*) def=9.3;;  openbsd:*) def=8.0;;  nixos:*) def=26.11;;  centos:*) def=10;;
+  ubuntu:*)  def=24.04;;  arch:*) def=latest;;  fedora:*) def=45;;  rocky:*) def=10;;  alma:*) def=10;;  proxmox:*) def=9.3;;  openbsd:*) def=8.0;;  nixos:*) def=26.11;;  centos:*) def=10;;  slackware:*) def=15.0;;
 esac
 release=${release:-$def}
 case "$release" in *[!A-Za-z0-9._-]*|'') echo "--release has invalid characters: $release" >&2; exit 1;; esac
@@ -230,7 +231,7 @@ if [ -n "$static_ip" ]; then
   target_netmask=$(python3 -c "import ipaddress,sys; print(ipaddress.IPv4Network('0.0.0.0/'+sys.argv[1]).netmask)" "$target_prefixlen")
   echo "WARNING: static IP $target_ip_static/$target_prefixlen - make sure it is outside the router DHCP pool or reserved there, or another machine may be leased the same address."
 fi
-if { [ "$os" = netbsd ] || [ "$os" = openbsd ]; } && [ -z "$mac" ]; then
+if { [ "$os" = netbsd ] || [ "$os" = openbsd ] ; } && [ -z "$mac" ]; then
   echo "$os needs --mac aa:bb:cc:dd:ee:ff (its dnsmasq serves DHCP only to the target)" >&2; exit 1
 fi
 # --packages/--timezone/--keymap/--locale/--domain/--swap/--filesystem.
@@ -336,7 +337,7 @@ for f in /etc/dnsmasq.d/*-pxe.conf /etc/nginx/sites-enabled/*-pxe /etc/nginx/con
 done
 probe_watcher_enabled=0
 systemctl is-enabled pxe-probe-watcher >/dev/null 2>&1 && probe_watcher_enabled=1 || true
-for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos; do
+for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos slackware; do
   systemctl is-enabled "${other}-pxe-watcher" >/dev/null 2>&1 && echo "$other" >> "$snap/watchers-enabled" || true
 done
 restore_snapshot() {
@@ -348,7 +349,7 @@ restore_snapshot() {
     rm -f "$f"
   done
   if [ -d "$snap/etc" ]; then cp -a "$snap/etc/." /etc/; fi
-  for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos; do
+  for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos slackware; do
     if [ -f "$snap/watchers-enabled" ] && grep -qx "$other" "$snap/watchers-enabled"; then
       systemctl enable --now "${other}-pxe-watcher" >/dev/null 2>&1 || true
     else
@@ -366,7 +367,7 @@ restore_snapshot() {
   rm -rf "$snap"
 }
 echo "==> Disabling other OS PXE configs"
-for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos; do
+for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos slackware; do
   [ "$other" = "$os" ] && continue
   rm -f "/etc/dnsmasq.d/${other}-pxe.conf" \
         "/etc/nginx/sites-enabled/${other}-pxe" \
@@ -482,5 +483,6 @@ case "$os" in
   proxmox) echo "Target: PXE -> iPXE -> Proxmox VE $release installer (needs 4GB+ RAM; root password = the one you gave).";;
   openbsd) echo "Target: PXE (BIOS) -> pxeboot -> bsd.rd; autoinstall only with --install.";;
   nixos) echo "Target: PXE -> iPXE -> NixOS $release live env; then: curl http://$server_ip:8080/install.sh | sudo bash (installs only with --install).";;
+  slackware) echo "Target: PXE -> iPXE -> Slackware $release installer; unattended install only with --install (packages from mirrors.slackware.com).";;
 esac
 echo "Watch: journalctl -u dnsmasq -f"

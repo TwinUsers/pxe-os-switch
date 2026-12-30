@@ -1,0 +1,324 @@
+#!/bin/bash
+# Slackware unattended install, fetched by the pxe-os-switch hook in
+# the installer initrd (install mode only). ERASES TARGET_DISK
+# (switch.sh --disk) or the first non-removable disk. Packages are
+# downloaded one at a time from the official Slackware mirror,
+# MD5-verified against the tree's CHECKSUMS.md5, and installed with
+# installpkg. Served over plain HTTP on the LAN; contains the admin
+# password hash in install mode ('!' locked in probe mode) - LAN only.
+set -uo pipefail
+
+SERVER="http://__PXE_IP__:__HTTP_PORT__"
+MIRROR="__SLACK_MIRROR__"
+ADMIN_USER="__ADMIN_USER__"
+ADMIN_PASSWORD_HASH='__ADMIN_PASSWORD_HASH__'
+HOSTNAME="__HOSTNAME__"
+TIMEZONE="__TIMEZONE__"
+# Install options from switch.sh (defaults gb/en_GB.UTF-8/lan/ext4).
+KEYMAP="__KEYMAP__"
+LOCALE="__LOCALE__"
+DOMAIN="__DOMAIN__"
+FILESYSTEM="__FILESYSTEM__"
+# Empty = scaled swapfile, none = no swap, else MiB.
+SWAP_SIZE_OPT="__SWAP_SIZE__"
+# Space-separated extra Slackware package names; empty = none.
+EXTRA_PACKAGES="__EXTRA_PACKAGES__"
+FIRMWARE_REQ="__FIRMWARE__"
+TARGET_DISK="__TARGET_DISK__"
+TARGET_IP_STATIC="__TARGET_IP_STATIC__"
+TARGET_PREFIXLEN="__TARGET_PREFIXLEN__"
+GATEWAY_IP="__GATEWAY_IP__"
+DNS_IP="__DNS_IP__"
+
+MAC=$(ip -o link show | grep -v ' lo:' | grep -oE 'link/ether [0-9a-f:]{17}' | head -n 1 | cut -d' ' -f2)
+status() {
+    [ -n "$MAC" ] && wget -q -O /dev/null "$SERVER/status/$MAC/$1" >/dev/null 2>&1 || true
+    echo "== slackware-pxe: $1"
+}
+die() { echo "ERROR: $*" >&2; status failed; exit 1; }
+trap 'status failed' ERR
+set -e
+
+status started
+[ "$(id -u)" -eq 0 ] || die "must run as root (installer initrd does)"
+command -v installpkg >/dev/null || die "installpkg not found - not a Slackware installer initrd?"
+case "$FILESYSTEM" in ext4|xfs|btrfs) ;; *) die "FILESYSTEM must be ext4, xfs or btrfs (got: $FILESYSTEM)" ;; esac
+command -v "mkfs.$FILESYSTEM" >/dev/null || die "mkfs.$FILESYSTEM not found in installer initrd"
+if [ "$FILESYSTEM" = btrfs ]; then
+    command -v btrfs >/dev/null || die "btrfs tool not found in installer initrd (needed for swapfile)"
+fi
+
+# Target disk: --disk if given, else first NON-removable disk.
+if [ -n "$TARGET_DISK" ]; then
+    DISK_NAME=$TARGET_DISK
+    [ -b "/dev/$DISK_NAME" ] || die "TARGET_DISK /dev/$DISK_NAME is not a block device"
+    [ "$(lsblk -dno TYPE "/dev/$DISK_NAME" 2>/dev/null)" = disk ] || \
+        die "TARGET_DISK /dev/$DISK_NAME is not a whole disk"
+else
+    DISK_NAME=$(lsblk -dno NAME,TYPE,RM | awk '$2 == "disk" && $3 == 0 {print $1; exit}')
+    if [ -z "$DISK_NAME" ]; then
+        DISK_NAME=$(lsblk -dno NAME,TYPE | awk '$2 == "disk" {print $1; exit}')
+        [ -n "$DISK_NAME" ] && \
+            echo "WARNING: no non-removable disk found; falling back to first disk /dev/$DISK_NAME (may be removable/USB)" >&2
+    fi
+fi
+[ -n "$DISK_NAME" ] || die "no disk found"
+DISK="/dev/$DISK_NAME"
+case "$DISK_NAME" in nvme*|mmcblk*) P="${DISK}p" ;; *) P="$DISK" ;; esac
+echo "Installing Slackware to $DISK (ERASING it)"
+
+# Swapfile scaled: min(2 GiB, disk/8); skipped under 4 GiB.
+DISK_BYTES=$(blockdev --getsize64 "$DISK")
+SWAP_BYTES=$((DISK_BYTES / 8))
+[ "$SWAP_BYTES" -gt 2147483648 ] && SWAP_BYTES=2147483648
+if [ "$DISK_BYTES" -lt 4294967296 ]; then
+    SWAP_BYTES=0
+    echo "WARNING: disk $DISK is under 4 GiB; skipping swapfile" >&2
+fi
+case "$SWAP_SIZE_OPT" in
+    '') ;;
+    none|0) SWAP_BYTES=0 ;;
+    *[!0-9]*) die "SWAP_SIZE must be empty, none or MiB integer (got: $SWAP_SIZE_OPT)" ;;
+    *) SWAP_BYTES=$((10#$SWAP_SIZE_OPT * 1048576)) ;;
+esac
+echo "Disk: $DISK_BYTES bytes, swapfile: $SWAP_BYTES bytes, root filesystem: $FILESYSTEM"
+
+if [ -d /sys/firmware/efi ]; then BOOTED_UEFI=1; else BOOTED_UEFI=0; fi
+case "$FIRMWARE_REQ" in
+    uefi)
+        [ "$BOOTED_UEFI" = 1 ] || die "firmware=uefi forced but target booted in BIOS mode; enable UEFI PXE"
+        UEFI=1 ;;
+    bios) UEFI=0 ;;
+    *) UEFI=$BOOTED_UEFI ;;
+esac
+echo "Firmware: req=$FIRMWARE_REQ booted_uefi=$BOOTED_UEFI -> UEFI=$UEFI (GPT, GRUB)"
+
+# Networking was brought up by the hook (dhcpcd). Wait for a lease;
+# packages come from the mirror, so the target needs internet.
+for i in $(seq 1 30); do
+    ip -4 addr show scope global 2>/dev/null | grep -q 'inet ' && break
+    sleep 2
+done
+ip -4 addr show scope global 2>/dev/null | grep -q 'inet ' || \
+    die "no IPv4 address on target; cannot download packages"
+IFACE=$(ip -4 route show default | awk '{print $5; exit}')
+[ -n "$IFACE" ] || IFACE=$(ip -o -4 addr show scope global | awk '{print $2; exit}')
+[ -n "$IFACE" ] || die "could not determine network interface"
+echo "Network interface: $IFACE"
+if [ -n "$TARGET_IP_STATIC" ]; then
+    echo "Static IPv4: $TARGET_IP_STATIC/$TARGET_PREFIXLEN on $IFACE, gateway $GATEWAY_IP, DNS $DNS_IP"
+fi
+
+# Package index + checksums from the mirror tree. PACKAGES.TXT maps
+# package name -> location/filename; CHECKSUMS.md5 maps path -> MD5.
+status downloading-index
+mkdir -p /tmp/pkgs
+wget -q -O /tmp/PACKAGES.TXT "$MIRROR/PACKAGES.TXT" || die "cannot fetch $MIRROR/PACKAGES.TXT (target internet?)"
+wget -q -O /tmp/CHECKSUMS.md5 "$MIRROR/CHECKSUMS.md5" || die "cannot fetch $MIRROR/CHECKSUMS.md5"
+awk '
+  /^PACKAGE NAME:/ { name=$3 }
+  /^PACKAGE LOCATION:/ {
+    loc=$3; sub(/^\.\//,"",loc)
+    base=name; sub(/\.t.z$/,"",base)
+    n=split(base,parts,"-"); pkg=parts[1]
+    for (i=2;i<=n-3;i++) pkg=pkg"-"parts[i]
+    print pkg, loc"/"name
+  }' /tmp/PACKAGES.TXT > /tmp/pkg-index.txt
+[ -s /tmp/pkg-index.txt ] || die "empty package index from $MIRROR"
+
+status partitioning
+# GPT in both modes: ESP for UEFI, bios_grub for BIOS, root per
+# --filesystem (ext4 default; GRUB reads ext4/xfs/btrfs, /boot on root).
+if [ "$UEFI" = 1 ]; then
+    sfdisk "$DISK" <<EOF
+label: gpt
+size=512MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="ESP"
+type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name="root"
+EOF
+else
+    sfdisk "$DISK" <<EOF
+label: gpt
+size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name="bios_grub"
+type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name="root"
+EOF
+fi
+sleep 2
+ROOT_PART="${P}2"
+case "$FILESYSTEM" in
+    ext4) mkfs.ext4 -F -L slack-root "$ROOT_PART" ;;
+    xfs) mkfs.xfs -f -L slack-root "$ROOT_PART" ;;
+    btrfs) mkfs.btrfs -f -L slack-root "$ROOT_PART" ;;
+esac
+mount "$ROOT_PART" /mnt
+if [ "$UEFI" = 1 ]; then
+    mkfs.fat -F 32 -n ESP "${P}1"
+    mkdir -p /mnt/boot/efi
+    mount "${P}1" /mnt/boot/efi
+fi
+
+# Minimal package set: curated a/ base (no desktop, no X), ap/ sudo +
+# slackpkg, n/ networking + openssh. Slackware has no dependency
+# resolution; aaa_libraries carries the shared-library set. Extra
+# --packages names resolve the same way (non-fatal if missing).
+PKGS="aaa_base aaa_glibc-solibs aaa_libraries aaa_terminfo acl attr bash
+bin btrfs-progs bzip2 coreutils cpio cracklib dbus dcron devs dialog
+dosfstools e2fsprogs efibootmgr efivar elogind elvis etc eudev file
+findutils gawk gettext glibc-zoneinfo gptfdisk grep grub gzip haveged
+hdparm hostname hwdata kbd kernel-firmware kernel-huge kernel-modules
+kmod less libpwquality logrotate lvm2 mkinitrd ncurses openssl-solibs
+pam patch pciutils pkgtools procps-ng sed shadow sysklogd sysvinit
+sysvinit-functions sysvinit-scripts tar tcsh time usbutils util-linux
+which xfsprogs xz sudo slackpkg ca-certificates curl dhcpcd ethtool
+iproute2 iputils libmnl net-tools network-scripts ntp openssh openssl
+tcp_wrappers wget"
+status installing-packages
+for pkg in $PKGS; do
+    path=$(awk -v p="$pkg" '$1==p {print $2; exit}' /tmp/pkg-index.txt)
+    [ -n "$path" ] || die "package $pkg not in $MIRROR index"
+    file=/tmp/pkgs/$(basename "$path")
+    wget -q -O "$file" "$MIRROR/$path" || die "download failed: $path"
+    want=$(awk -v p="./$path" '$2==p {print $1; exit}' /tmp/CHECKSUMS.md5)
+    [ -n "$want" ] || die "no MD5 in CHECKSUMS.md5 for $path"
+    got=$(md5sum "$file" | cut -d' ' -f1)
+    [ "$got" = "$want" ] || die "MD5 mismatch for $path (got $got, want $want)"
+    ROOT=/mnt installpkg --terse "$file" >/dev/null || die "installpkg failed: $pkg"
+    rm -f "$file"
+done
+if [ -n "$EXTRA_PACKAGES" ]; then
+    for pkg in $EXTRA_PACKAGES; do
+        path=$(awk -v p="$pkg" '$1==p {print $2; exit}' /tmp/pkg-index.txt)
+        if [ -z "$path" ]; then
+            echo "WARNING: extra package $pkg not found in Slackware tree; skipping" >&2
+            continue
+        fi
+        file=/tmp/pkgs/$(basename "$path")
+        if wget -q -O "$file" "$MIRROR/$path"; then
+            want=$(awk -v p="./$path" '$2==p {print $1; exit}' /tmp/CHECKSUMS.md5)
+            got=$(md5sum "$file" | cut -d' ' -f1)
+            if [ -n "$want" ] && [ "$got" = "$want" ]; then
+                ROOT=/mnt installpkg --terse "$file" >/dev/null || \
+                    echo "WARNING: installpkg failed for extra package $pkg" >&2
+            else
+                echo "WARNING: MD5 mismatch for extra package $pkg; skipping" >&2
+            fi
+        else
+            echo "WARNING: download failed for extra package $pkg; skipping" >&2
+        fi
+        rm -f "$file"
+    done
+fi
+
+status configuring
+ROOT_UUID=$(blkid -s UUID -o value "$ROOT_PART")
+{
+    echo "UUID=$ROOT_UUID / $FILESYSTEM defaults 1 1"
+    if [ "$UEFI" = 1 ]; then
+        echo "UUID=$(blkid -s UUID -o value "${P}1") /boot/efi vfat defaults 1 2"
+    fi
+    echo "devpts /dev/pts devpts gid=5,mode=620 0 0"
+    echo "proc /proc proc defaults 0 0"
+    echo "tmpfs /dev/shm tmpfs defaults 0 0"
+} > /mnt/etc/fstab
+if [ "$SWAP_BYTES" -gt 0 ]; then
+    if [ "$FILESYSTEM" = btrfs ]; then
+        btrfs filesystem mkswapfile --size "$((SWAP_BYTES / 1048576))M" /mnt/swapfile
+    else
+        fallocate -l "$SWAP_BYTES" /mnt/swapfile
+        mkswap /mnt/swapfile
+    fi
+    chmod 600 /mnt/swapfile
+    echo "/swapfile none swap defaults 0 0" >> /mnt/etc/fstab
+else
+    echo "WARNING: no swapfile (--swap none or disk under 4 GiB)" >&2
+fi
+
+# Hostname/timezone/locale/keymap.
+DOMAIN_EFF=${DOMAIN:-lan}
+echo "$HOSTNAME.$DOMAIN_EFF" > /mnt/etc/HOSTNAME
+cat > /mnt/etc/hosts <<HOSTS
+127.0.0.1 localhost
+::1 localhost ip6-localhost ip6-loopback
+127.0.1.1 $HOSTNAME.$DOMAIN_EFF $HOSTNAME
+HOSTS
+ln -sf "/usr/share/zoneinfo/$TIMEZONE" /mnt/etc/localtime
+printf '# hardware clock: UTC\nUTC\n' > /mnt/etc/hardwareclock
+sed -i "s/^export LANG=.*/export LANG=$LOCALE/" /mnt/etc/profile.d/lang.sh 2>/dev/null || \
+    echo "export LANG=$LOCALE" > /mnt/etc/profile.d/lang.sh
+printf '#!/bin/sh\nif [ -x /usr/bin/loadkeys ]; then\n  /usr/bin/loadkeys %s\nfi\n' "$KEYMAP" > /mnt/etc/rc.d/rc.keymap
+chmod +x /mnt/etc/rc.d/rc.keymap
+
+# Networking: rc.inet1.conf for the detected interface. DHCPv4 +
+# SLAAC + DHCPv6 by default; --ip swaps in a static IPv4 (IPv6 stays
+# autoconf). DNS from DHCP, or static resolv.conf with --ip.
+awk -v iface="$IFACE" -v static="$TARGET_IP_STATIC" \
+    -v prefix="$TARGET_PREFIXLEN" -v gw="$GATEWAY_IP" '
+  /^IFNAME\[0\]=/ { next }
+  /^IPADDRS\[0\]=/ { if (static != "") print "IPADDRS[0]=\"" static "/" prefix "\""; else print "IPADDRS[0]=\"\""; print "IFNAME[0]=\"" iface "\""; next }
+  /^USE_DHCP\[0\]=/ { print "USE_DHCP[0]=\"" (static == "" ? "yes" : "") "\""; next }
+  /^USE_SLAAC\[0\]=/ { print "USE_SLAAC[0]=\"yes\""; next }
+  /^USE_DHCP6\[0\]=/ { print "USE_DHCP6[0]=\"yes\""; next }
+  /^DHCP_HOSTNAME\[0\]=/ { print "DHCP_HOSTNAME[0]=\"\""; next }
+  /^GATEWAY=/ { print "GATEWAY=\"" (static == "" ? "" : gw) "\""; next }
+  { print }
+' /mnt/etc/rc.d/rc.inet1.conf > /tmp/rc.inet1.conf
+cat /tmp/rc.inet1.conf > /mnt/etc/rc.d/rc.inet1.conf
+chmod +x /mnt/etc/rc.d/rc.inet1
+if [ -n "$TARGET_IP_STATIC" ]; then
+    {
+        echo "search $DOMAIN_EFF"
+        echo "nameserver $DNS_IP"
+    } > /mnt/etc/resolv.conf
+fi
+
+# sshd on at boot (rc.inet2 runs rc.sshd if executable); password auth
+# per --ssh-password-auth (default yes).
+chmod +x /mnt/etc/rc.d/rc.sshd
+{
+    echo ""
+    echo "# pxe-os-switch"
+    echo "PubkeyAuthentication yes"
+    if [ "__SSH_PASSWORD_AUTH__" = no ]; then
+        echo "PasswordAuthentication no"
+    else
+        echo "PasswordAuthentication yes"
+    fi
+} >> /mnt/etc/ssh/sshd_config
+
+# slackpkg mirror for the installed release tree.
+if [ -f /mnt/etc/slackpkg/mirrors ]; then
+    sed -i "s|^# https://mirrors.slackware.com/slackware/__SLACK_TREE__/.*|https://mirrors.slackware.com/slackware/__SLACK_TREE__/|" \
+        /mnt/etc/slackpkg/mirrors || true
+fi
+
+# User, passwords (root shares the admin password, as on Arch), sudo
+# via wheel, GRUB. Bind mounts so grub-install sees the real devices.
+mount --bind /dev /mnt/dev
+mount --bind /proc /mnt/proc
+mount --bind /sys /mnt/sys
+chroot /mnt /bin/bash -euo pipefail <<CHROOT
+useradd -m -G wheel -s /bin/bash "$ADMIN_USER"
+usermod -p '$ADMIN_PASSWORD_HASH' "$ADMIN_USER"
+usermod -p '$ADMIN_PASSWORD_HASH' root
+sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
+if [ -n '__SSH_PUBKEY__' ]; then
+    install -d -m 700 -o "$ADMIN_USER" -g "$ADMIN_USER" "/home/$ADMIN_USER/.ssh"
+    printf '%s\n' '__SSH_PUBKEY__' > "/home/$ADMIN_USER/.ssh/authorized_keys"
+    chmod 600 "/home/$ADMIN_USER/.ssh/authorized_keys"
+    chown "$ADMIN_USER:$ADMIN_USER" "/home/$ADMIN_USER/.ssh/authorized_keys"
+fi
+ldconfig
+if [ "$UEFI" = 1 ]; then
+    grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Slackware --removable
+else
+    grub-install --target=i386-pc "$DISK"
+fi
+grub-mkconfig -o /boot/grub/grub.cfg
+CHROOT
+umount /mnt/sys /mnt/proc /mnt/dev || true
+
+status done
+wget -q -T 5 -O /dev/null '__PXE_DONE_URL__' || true # install-complete callback __PXE_DONE_LINE__
+umount -R /mnt || true
+echo "Slackware installed on $DISK. Rebooting in 10s; PXE will boot local disk (done marker)."
+sleep 10
+reboot

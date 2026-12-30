@@ -21,7 +21,13 @@ autoinstall:
       pxe-nic:
         match:
           name: "e*"
-        dhcp4: true
+        dhcp4: __DHCP4__
+        addresses: ["__TARGET_IP_STATIC__/__TARGET_PREFIXLEN__"] __STATIC_LINE__
+        routes: __STATIC_LINE__
+          - to: default __STATIC_LINE__
+            via: __GATEWAY_IP__ __STATIC_LINE__
+        nameservers: __STATIC_LINE__
+          addresses: ["__DNS_IP__"] __STATIC_LINE__
         dhcp6: true
   storage:
     layout:

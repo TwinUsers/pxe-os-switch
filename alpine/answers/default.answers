@@ -14,7 +14,8 @@ HOSTNAMEOPTS="alpine"
 # mdev is far lighter than udev on a 512 MB machine.
 DEVDOPTS="mdev"
 
-# Installed system: DHCP IPv4 + IPv6 autoconfig. The installer itself
+# Installed system: DHCP IPv4 + IPv6 autoconfig (static IPv4 instead
+# with switch.sh --ip; IPv6 autoconfig either way). The installer itself
 # also gets DHCP from PXE. setup-server.sh rewrites this block, the user
 # and the password hash from switch.sh --user/--password on every run.
 INTERFACESOPTS="auto lo

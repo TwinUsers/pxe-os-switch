@@ -11,9 +11,26 @@ __GRUB_CONFIG__
   };
 
   networking.hostName = "__HOSTNAME__";
-  # DHCP IPv4 + IPv6 autoconfig via dhcpcd (NixOS default backend).
-  networking.useDHCP = true;
-  networking.dhcpcd.enable = true;
+__DHCP_ONLY__  # DHCP IPv4 + IPv6 autoconfig via dhcpcd (NixOS default backend).
+__DHCP_ONLY__  networking.useDHCP = true;
+__DHCP_ONLY__  networking.dhcpcd.enable = true;
+__STATIC_ONLY__  # Static IPv4 (--ip via pxe-os-switch) via systemd-networkd;
+__STATIC_ONLY__  # IPv6 RA autoconfig + DHCPv6 kept. The interface name is
+__STATIC_ONLY__  # unknown when this file is rendered, so match wired names
+__STATIC_ONLY__  # by glob (en*/eth*). Single-NIC assumption: with several
+__STATIC_ONLY__  # e* interfaces networkd would put this address on each.
+__STATIC_ONLY__  networking.useDHCP = false;
+__STATIC_ONLY__  networking.useNetworkd = true;
+__STATIC_ONLY__  systemd.network.networks."10-pxe" = {
+__STATIC_ONLY__    matchConfig.Name = "e*";
+__STATIC_ONLY__    networkConfig = {
+__STATIC_ONLY__      Address = "__TARGET_IP_STATIC__/__TARGET_PREFIXLEN__";
+__STATIC_ONLY__      Gateway = "__GATEWAY_IP__";
+__STATIC_ONLY__      DNS = "__DNS_IP__";
+__STATIC_ONLY__      IPv6AcceptRA = true;
+__STATIC_ONLY__      DHCP = "ipv6";
+__STATIC_ONLY__    };
+__STATIC_ONLY__  };
 
   time.timeZone = "__TIMEZONE__";
   i18n.defaultLocale = "en_GB.UTF-8";

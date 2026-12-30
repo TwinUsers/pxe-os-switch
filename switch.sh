@@ -4,10 +4,13 @@
 #                          [--arch i386|amd64] [--release X] [--install]
 #                          [--firmware auto|bios|uefi] [--hostname NAME]
 #                          [--ssh-key FILE] [--ssh-password-auth yes|no]
+#                          [--ip A.B.C.D[/NN]]
 #   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk
-#   Installed systems use DHCP IPv4 + IPv6 autoconfig; no static IP.
+#   Installed systems use DHCP IPv4 + IPv6 autoconfig by default;
+#   --ip A.B.C.D[/NN] gives a static IPv4 (default /24, gateway/DNS =
+#   detected gateway or --gateway). IPv6 stays autoconf either way.
 #   --user NAME: admin user to create (REQUIRED, no default).
 #   --password PASS: that user's password (REQUIRED, or PXE_PASSWORD env;
 #     no baked-in password/hash). Prefer PXE_PASSWORD env: a
@@ -21,7 +24,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 os=${1:-}; shift || true
 arch=i386; arch_set=0; install=0; release=; mac=; server_ip=; iface=; gateway=; hostname=
-firmware=auto
+firmware=auto; static_ip=
 admin_user=; password=${PXE_PASSWORD:-}; ssh_key_file=; ssh_pubkey=; ssh_password_auth=yes
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,12 +40,13 @@ while [ $# -gt 0 ]; do
     --firmware) firmware=${2:?--firmware needs auto, bios or uefi}; shift 2;;
     --ssh-key) ssh_key_file=${2:?--ssh-key needs a public key file}; shift 2;;
     --ssh-password-auth) ssh_password_auth=${2:?--ssh-password-auth needs yes or no}; shift 2;;
+    --ip) static_ip=${2:?--ip needs A.B.C.D or A.B.C.D/NN}; shift 2;;
     --install) install=1; shift;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
 case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--install]" >&2; exit 1;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--install]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -163,6 +167,26 @@ fi
 if [ -n "$mac" ]; then
   echo "$mac" | grep -qiE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || { echo "--mac must look like aa:bb:cc:dd:ee:ff" >&2; exit 1; }
 fi
+# --ip: static IPv4 for the installed system, A.B.C.D or A.B.C.D/NN.
+target_ip_static=; target_prefixlen=; target_netmask=
+if [ -n "$static_ip" ]; then
+  target_ip_static=${static_ip%%/*}
+  case "$static_ip" in */*) target_prefixlen=${static_ip##*/};; *) target_prefixlen=24;; esac
+  echo "$target_ip_static" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' \
+    || { echo "--ip must be A.B.C.D or A.B.C.D/NN (got: $static_ip)" >&2; exit 1; }
+  oldifs=$IFS; IFS=.
+  # shellcheck disable=SC2086
+  set -- $target_ip_static; IFS=$oldifs
+  for octet in "$@"; do
+    [ "$octet" -le 255 ] 2>/dev/null || { echo "--ip octet out of range: $static_ip" >&2; exit 1; }
+    case "$octet" in 0?*) echo "--ip octet has leading zero: $static_ip" >&2; exit 1;; esac
+  done
+  case "$target_prefixlen" in *[!0-9]*|'') echo "--ip prefix must be 8-30 (got: /$target_prefixlen)" >&2; exit 1;; esac
+  [ "$target_prefixlen" -ge 8 ] && [ "$target_prefixlen" -le 30 ] \
+    || { echo "--ip prefix must be 8-30 (got: /$target_prefixlen)" >&2; exit 1; }
+  target_netmask=$(python3 -c "import ipaddress,sys; print(ipaddress.IPv4Network('0.0.0.0/'+sys.argv[1]).netmask)" "$target_prefixlen")
+  echo "WARNING: static IP $target_ip_static/$target_prefixlen - make sure it is outside the router DHCP pool or reserved there, or another machine may be leased the same address."
+fi
 if { [ "$os" = netbsd ] || [ "$os" = openbsd ]; } && [ -z "$mac" ]; then
   echo "$os needs --mac aa:bb:cc:dd:ee:ff (its dnsmasq serves DHCP only to the target)" >&2; exit 1
 fi
@@ -193,10 +217,10 @@ esac
 echo "==> Setting up $os/$arch release $release PXE server (install=$install, user=$admin_user, firmware=$firmware)"
 ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME=$hostname PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
   ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 FIRMWARE=$firmware \
-  PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth "./$os/setup-server.sh"
+  PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth TARGET_IP_STATIC=$target_ip_static TARGET_PREFIXLEN=$target_prefixlen TARGET_NETMASK=$target_netmask "./$os/setup-server.sh"
 
 echo
-echo "PXE server now serves: $os/$arch release $release, user=$admin_user${ssh_pubkey:+, ssh key installed} (probe=$([ $install = 1 ] && echo no || echo yes))"
+echo "PXE server now serves: $os/$arch release $release, user=$admin_user${target_ip_static:+, static IP $target_ip_static/$target_prefixlen}${ssh_pubkey:+, ssh key installed} (probe=$([ $install = 1 ] && echo no || echo yes))"
 case "$os" in
   netbsd) echo "Target: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd <iface>; ftp http://$server_ip:8080/i.sh; sh i.sh";;
   alpine) echo "Target: PXE -> iPXE menu auto-starts Alpine $release/$arch installer after 10s.";;

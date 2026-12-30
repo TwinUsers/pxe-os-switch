@@ -22,12 +22,23 @@ curl http://<server-ip>:8080/install.sh | sudo bash
 - Install: first disk erased, GPT (ESP on UEFI, bios_grub on BIOS),
   ext4 root, 2 GiB swapfile, `nixos-generate-config` for hardware,
   generated `configuration.nix`: GRUB (efi removable / BIOS device),
-  hostname `nixos` (or `--hostname NAME`), DHCP v4+v6 via dhcpcd, Europe/London, en_GB,
+  hostname `nixos` (or `--hostname NAME`), DHCP v4+v6 via dhcpcd
+  (or static IPv4 with `--ip A.B.C.D[/NN]`, below), Europe/London, en_GB,
   UK keymap, `--user` in wheel with sudo + your password hash,
   root locked (`--no-root-passwd`), sshd on,
   `system.stateVersion` = release (don't change it later).
 - `--firmware bios|uefi|auto`: forcing restricts PXE chainload and
   the GRUB block in configuration.nix follows.
+- `--ip A.B.C.D[/NN]` (via switch.sh): static IPv4 instead of DHCP.
+  configuration.nix then sets `networking.useDHCP = false`,
+  `networking.useNetworkd = true` and a `systemd.network.networks."10-pxe"`
+  unit matching `Name = "e*"` (the interface name is unknown when the
+  file is rendered) with `Address`, `Gateway`, `DNS` from switch.sh,
+  plus `IPv6AcceptRA = true` and `DHCP = "ipv6"` so IPv6 autoconfig +
+  DHCPv6 still work; dhcpcd is off in this mode. Single-NIC
+  assumption: several `e*` interfaces would each get the address —
+  narrow the match in `/etc/nixos/configuration.nix` after install if
+  so. SSH to the static address.
 - Done-marker: after install the target PXE-boots its local disk.
   Delete `/srv/nixos-pxe/www/done/<mac>` on the server to reinstall.
 

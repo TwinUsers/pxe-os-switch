@@ -9,6 +9,7 @@ the prepared ISO over HTTP on port 8080, the installer fetches
 sudo ../switch.sh proxmox --user alice              # PVE 9.3, probe
 sudo ../switch.sh proxmox --user alice --release 9.2 # older release
 sudo ../switch.sh proxmox --user alice --install    # unattended, erases disk
+sudo ../switch.sh proxmox --user alice --install --ip 192.168.1.50/24  # static IPv4
 ```
 
 - amd64 only: Proxmox VE has no 32-bit x86 build, `--arch i386` refuses.
@@ -48,12 +49,26 @@ password and sudo. There is no separate root password option.
 
 ## Network
 
-`[network] source = "from-dhcp"`: the installer takes the DHCP lease it
-received and writes it out as the host's **static** management config
-on `vmbr0` — Proxmox does not run a DHCP client after install. Reserve
-the address on the router to keep it stable. IPv6 SLAAC/DHCPv6 seen
-during install is picked up. Hostname `proxmox.lan` (or `<--hostname>.lan`), Europe/London,
-en-gb keyboard.
+Default: `[network] source = "from-dhcp"` — the installer takes the
+DHCP lease it received and writes it out as the host's **static**
+management config on `vmbr0`; Proxmox does not run a DHCP client
+after install. Reserve the address on the router to keep it stable.
+IPv6 SLAAC/DHCPv6 seen during install is picked up.
+
+With `--ip A.B.C.D[/NN]` (via switch.sh) the answer file instead uses
+`source = "from-answer"` with `cidr = "A.B.C.D/NN"`, `gateway` and
+`dns` (from switch.sh) and `filter.ID_NET_NAME = "e*"` to pick the
+management NIC (first wired `en*`/`eth*` interface — on a multi-NIC
+target, check that is the PXE NIC). The management address is then
+exactly the one given, with no dependence on a DHCP lease (the
+installer environment still uses DHCP to fetch `answer.toml`).
+Caveat: `cidr`/`gateway`/`dns` are single-family, so this sets IPv4
+only — unlike `from-dhcp`, IPv6 SLAAC/DHCPv6 seen during install is
+not picked up; add an `inet6` stanza for `vmbr0` in
+`/etc/network/interfaces` afterwards if you want host IPv6. Setup
+runs `proxmox-auto-install-assistant validate-answer` on the rendered
+file when the assistant is available. Hostname `proxmox.lan` (or
+`<--hostname>.lan`), Europe/London, en-gb keyboard.
 
 Firmware: `--firmware bios|uefi` restricts PXE chainload to that mode;
 the installer follows the mode the target booted in (UEFI -> GPT + ESP,

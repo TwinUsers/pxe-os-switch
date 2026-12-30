@@ -21,7 +21,7 @@ sudo ../switch.sh debian --user alice --arch i386 --install   # erases /dev/sda
 
 Installed system: hostname `debian` (or `--hostname NAME`), the --user admin account (sudo,
 root login disabled), Europe/London, gb keymap, DHCP IPv4 + IPv6
-autoconfig (no static IP), openssh-server. SSH to the DHCP address from
+autoconfig (or static IPv4 with `--ip`), openssh-server. SSH to the DHCP/static address from
 your router's leases. User/password via switch.sh `--user`/`--password`
 (required, no defaults).
 

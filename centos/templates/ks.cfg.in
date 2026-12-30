@@ -4,7 +4,7 @@ text
 lang en_GB.UTF-8
 keyboard --xlayouts='gb'
 timezone __TIMEZONE__ --utc
-network --device=link --bootproto=dhcp --ipv6=auto --activate --onboot=yes --hostname=__HOSTNAME__
+network --device=link __BOOTPROTO_ARGS__ --ipv6=auto --activate --onboot=yes --hostname=__HOSTNAME__
 url --url="__REPO_URL__"
 repo --name=AppStream --baseurl="__APPSTREAM_URL__"
 eula --agreed

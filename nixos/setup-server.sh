@@ -13,6 +13,10 @@
 #   ALLOW_INSTALL=1: boot.ipxe adds pxe_install=1; after autologin run
 #     curl http://<server>:8080/install.sh | sudo bash
 #     (no script= auto-run hook in the NixOS live env). ERASES disk.
+#   TARGET_IP_STATIC (+TARGET_PREFIXLEN/GATEWAY_IP/DNS_IP, from
+#     switch.sh --ip): static IPv4 in configuration.nix via
+#     systemd-networkd (match Name = "e*"); empty = DHCP via dhcpcd.
+#     IPv6 RA + DHCPv6 kept either way.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ARCH=${ARCH:-amd64}
@@ -45,6 +49,17 @@ if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=fal
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
+
+# --ip static IPv4 (env from switch.sh); empty = DHCP as before.
+# TARGET_NETMASK is part of the contract but unused here (CIDR form).
+TARGET_IP_STATIC=${TARGET_IP_STATIC:-}
+TARGET_PREFIXLEN=${TARGET_PREFIXLEN:-}
+TARGET_NETMASK=${TARGET_NETMASK:-}
+if [ -n "$TARGET_IP_STATIC" ]; then
+    [ -n "$TARGET_PREFIXLEN" ] && [ -n "$GATEWAY_IP" ] && [ -n "$DNS_IP" ] || \
+        die "TARGET_IP_STATIC set but TARGET_PREFIXLEN/GATEWAY_IP/DNS_IP missing (use switch.sh --ip)"
+    echo "Static IPv4 for installed system: $TARGET_IP_STATIC/$TARGET_PREFIXLEN gateway $GATEWAY_IP DNS $DNS_IP"
+fi
 
 case "$ARCH" in
     amd64) ;;
@@ -100,6 +115,8 @@ KERNEL_ARGS="$INIT_PATH initrd=initrd nohibernate root=fstab loglevel=4 lsm=land
 [ "$ALLOW_INSTALL" = 1 ] && KERNEL_ARGS="$KERNEL_ARGS pxe_install=1"
 
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+# Templates may tag lines __STATIC_ONLY__ / __DHCP_ONLY__ (networking
+# block in configuration.nix.in); render keeps one set, drops the other.
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
@@ -122,7 +139,14 @@ render() {
         -e "s|__SSH_PUBKEY__|$(sed_escape "$SSH_PUBKEY")|g" \
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
-        "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi > "$2"
+        -e "s|__TARGET_IP_STATIC__|$(sed_escape "$TARGET_IP_STATIC")|g" \
+        -e "s|__TARGET_PREFIXLEN__|$(sed_escape "$TARGET_PREFIXLEN")|g" \
+        -e "s|__TARGET_NETMASK__|$(sed_escape "$TARGET_NETMASK")|g" \
+        -e "s|__GATEWAY_IP__|$(sed_escape "$GATEWAY_IP")|g" \
+        -e "s|__DNS_IP__|$(sed_escape "$DNS_IP")|g" \
+        "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi \
+             | if [ -n "$TARGET_IP_STATIC" ]; then sed -e '/__DHCP_ONLY__/d' -e 's|__STATIC_ONLY__||g'; \
+               else sed -e '/__STATIC_ONLY__/d' -e 's|__DHCP_ONLY__||g'; fi > "$2"
 }
 
 log "Rendering boot script, install script, configuration.nix and configs"
@@ -190,4 +214,8 @@ if [ "$ALLOW_INSTALL" = 1 ]; then
 else
     echo "Probe mode: live shell only; install.sh refuses to run. Disk untouched."
 fi
-echo "After install: ssh $ADMIN_USER@<DHCP address> (check router leases; sudo for root)."
+if [ -n "$TARGET_IP_STATIC" ]; then
+    echo "After install: ssh $ADMIN_USER@$TARGET_IP_STATIC (static IPv4; sudo for root)."
+else
+    echo "After install: ssh $ADMIN_USER@<DHCP address> (check router leases; sudo for root)."
+fi

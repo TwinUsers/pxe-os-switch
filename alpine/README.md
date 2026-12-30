@@ -16,7 +16,7 @@ How it works:
    OpenSSH, then reboots.
 
 Defaults in the answer file: hostname `alpine` (or `--hostname NAME`), UK keymap, Europe/London,
-DHCP IPv4 + IPv6 autoconfig on eth0 (no static IP), main+community
+DHCP IPv4 + IPv6 autoconfig on eth0 (or static IPv4 with `--ip`), main+community
 repos, chrony, admin user/password from switch.sh `--user`/`--password`
 (both required, no default user or baked-in hash),
 extra packages `curl vim`, passwordless `doas` for `wheel`, root password

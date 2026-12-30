@@ -85,14 +85,18 @@ procfs /proc procfs rw
 EOF
 cat > /mnt/etc/rc.conf <<EOF
 rc_configured=YES
-dhcpcd=YES   # DHCP IPv4 + IPv6 autoconfig (SLAAC/DHCPv6), DNS from DHCP
-dhcpcd_flags=""
+dhcpcd=YES   # __NET_COMMENT__
+dhcpcd_flags="__DHCPD_FLAGS__"
+ifconfig_$IFACE="inet __TARGET_IP_STATIC__ netmask __TARGET_NETMASK__" __STATIC_LINE__
+defaultroute="__GATEWAY_IP__" __STATIC_LINE__
 sshd=YES
 ntpd=YES
 wscons=YES
 savecore=YES
 EOF
 # resolv.conf left to dhcpcd (DNS from DHCP)
+# Static IPv4 (--ip): dhcpcd -6 is IPv6-only, so DNS is written here. __STATIC_LINE__
+printf 'nameserver __DNS_IP__\n' > /mnt/etc/resolv.conf __STATIC_LINE__
 # Hostname only if --hostname was given; otherwise dhcpcd/DHCP provides it.
 if [ -n "__HOSTNAME__" ]; then
     echo "__HOSTNAME__" > /mnt/etc/myname

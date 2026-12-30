@@ -61,8 +61,9 @@ automatically, DHCP IPv4 + IPv6 autoconfig SLAAC/DHCPv6, DNS from DHCP,
 no manual steps — dhcpcd on NetBSD/Arch/NixOS, hostname.if dhcp+autoconf
 on OpenBSD, ifupdown networking service on Alpine/Debian, netplan/
 networkd on Ubuntu, NetworkManager on Fedora/Rocky/Alma/CentOS),
-sshd on, Europe/London. No static IP anywhere on the installed
-system — find the machine in your router's lease list to SSH in. (The
+sshd on, Europe/London. Default is DHCP — find the machine in your
+router's lease list to SSH in — or pass `--ip A.B.C.D[/NN]` for a static
+IPv4 (see below). (The
 NetBSD kit's dnsmasq still hands the target a fixed lease *during* PXE
 install; that's install-time addressing only.) For an amd64 target that
 matches its NIC.
@@ -112,6 +113,13 @@ Server IP/interface auto-detect from the default route; override with
 `--hostname NAME` sets the installed hostname on every OS (DNS label:
 lowercase/digits/hyphens, max 63). Default is the OS name, except NetBSD
 where the default is none (DHCP provides it). Proxmox gets `<name>.lan`.
+`--ip A.B.C.D[/NN]` gives the installed system a static IPv4 address
+(default prefix /24; gateway/DNS = detected gateway or `--gateway`).
+IPv6 stays autoconf/DHCPv6 (except Proxmox static mode, IPv4-only host
+config). **The address must be outside your router's DHCP pool or
+reserved there**, or another machine may be leased the same address.
+Install-time PXE addressing is unchanged.
+
 `--ssh-key FILE` installs that public key in the admin user's
 `~/.ssh/authorized_keys` (0700/0600, correct owner) on every OS, via each
 installer's native mechanism where one exists (kickstart `sshkey`,
@@ -181,6 +189,10 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh proxmox --user alice --install
 # With SSH key, hostname, UEFI forced
 sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch amd64 \
   --ssh-key ~/.ssh/id_ed25519.pub --hostname myhost --firmware uefi --install
+
+# Static IPv4 (default /24; gateway/DNS auto-detected, --gateway to override)
+sudo PXE_PASSWORD='yourpass' ./switch.sh alpine --user alice --ip 192.168.1.50 --install
+sudo PXE_PASSWORD='yourpass' ./switch.sh arch --user alice --ip 192.168.1.50/24 --install
 ```
 
 After installing, find the target in your router's DHCP leases and

@@ -10,6 +10,7 @@ kernel/initramfs over HTTP on port 8080, and the live env downloads
 sudo ../switch.sh arch --user alice --arch amd64            # latest ISO, probe
 sudo ../switch.sh arch --user alice --arch amd64 --install  # erases first disk
 sudo ../switch.sh arch --user alice --release 2026.12.01    # pinned ISO
+sudo ../switch.sh arch --user alice --install --ip 192.168.1.50/24  # static IPv4
 # direct setup also works but needs ADMIN_USER + PASSWORD_HASH_SHA512 env.
 ```
 
@@ -32,8 +33,15 @@ sudo ../switch.sh arch --user alice --release 2026.12.01    # pinned ISO
 
 Installed system: hostname `arch` (or `--hostname NAME`), the --user admin account (wheel +
 sudo; **root password is the same as the user's**), Europe/London,
-en_GB locale, uk keymap, DHCP IPv4 + IPv6 autoconfig via dhcpcd (no
-static IP), sshd on. SSH to the DHCP address from your router's leases.
+en_GB locale, uk keymap, DHCP IPv4 + IPv6 autoconfig via dhcpcd,
+sshd on. SSH to the DHCP address from your router's leases. With
+`--ip A.B.C.D[/NN]` the install script instead appends a static block
+to the installed system's `/etc/dhcpcd.conf` for the interface that
+carried the live env's default route (the PXE NIC):
+`interface <iface>` + `static ip_address=.../NN`, `static routers=`
+and `static domain_name_servers=` (gateway/DNS from switch.sh).
+dhcpcd stays enabled and still does IPv6 RA autoconfig + DHCPv6; only
+DHCPv4 on that interface is replaced. SSH to the static address.
 User/password via switch.sh `--user`/`--password` (required, no
 defaults).
 

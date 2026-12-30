@@ -6,6 +6,9 @@
 #   RELEASE=<version> e.g. 9.3-1 or 9.3 (default: current, see switch.sh)
 #   ALLOW_INSTALL=0 probe (interactive installer, disk untouched)
 #   ALLOW_INSTALL=1 automated install via answer.toml, ERASES a disk
+#   TARGET_IP_STATIC (+TARGET_PREFIXLEN/GATEWAY_IP/DNS_IP, from
+#     switch.sh --ip): answer.toml [network] source = "from-answer"
+#     with cidr/gateway/dns + NIC filter; empty = "from-dhcp".
 #
 # How it works: proxmox-auto-install-assistant prepare-iso --pxe splits
 # the stock ISO into vmlinuz + initrd.img + a prepared ISO that fetches
@@ -50,6 +53,17 @@ if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=fal
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
+
+# --ip static IPv4 (env from switch.sh); empty = DHCP as before.
+# TARGET_NETMASK is part of the contract but unused here (CIDR form).
+TARGET_IP_STATIC=${TARGET_IP_STATIC:-}
+TARGET_PREFIXLEN=${TARGET_PREFIXLEN:-}
+TARGET_NETMASK=${TARGET_NETMASK:-}
+if [ -n "$TARGET_IP_STATIC" ]; then
+    [ -n "$TARGET_PREFIXLEN" ] && [ -n "$GATEWAY_IP" ] && [ -n "$DNS_IP" ] || \
+        die "TARGET_IP_STATIC set but TARGET_PREFIXLEN/GATEWAY_IP/DNS_IP missing (use switch.sh --ip)"
+    echo "Static IPv4 for installed system: $TARGET_IP_STATIC/$TARGET_PREFIXLEN gateway $GATEWAY_IP DNS $DNS_IP"
+fi
 
 case "$ARCH" in
     amd64) ;;
@@ -147,6 +161,8 @@ else
 fi
 
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+# Templates may tag lines __STATIC_ONLY__ / __DHCP_ONLY__ ([network]
+# block in answer.toml.in); render keeps one set, drops the other.
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
@@ -167,7 +183,14 @@ render() {
         -e "s|__SSH_PUBKEY__|$(sed_escape "$SSH_PUBKEY")|g" \
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
-        "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi > "$2"
+        -e "s|__TARGET_IP_STATIC__|$(sed_escape "$TARGET_IP_STATIC")|g" \
+        -e "s|__TARGET_PREFIXLEN__|$(sed_escape "$TARGET_PREFIXLEN")|g" \
+        -e "s|__TARGET_NETMASK__|$(sed_escape "$TARGET_NETMASK")|g" \
+        -e "s|__GATEWAY_IP__|$(sed_escape "$GATEWAY_IP")|g" \
+        -e "s|__DNS_IP__|$(sed_escape "$DNS_IP")|g" \
+        "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi \
+             | if [ -n "$TARGET_IP_STATIC" ]; then sed -e '/__DHCP_ONLY__/d' -e 's|__STATIC_ONLY__||g'; \
+               else sed -e '/__STATIC_ONLY__/d' -e 's|__DHCP_ONLY__||g'; fi > "$2"
 }
 
 log "Rendering boot script, answer file and configs"
@@ -223,7 +246,13 @@ if [ "$ALLOW_INSTALL" = 1 ]; then
 else
     echo "Probe mode: interactive installer, no auto-install trigger. Disk untouched."
 fi
-echo "After install: https://<DHCP address>:8006 (root / your password),"
-echo "ssh root@<DHCP address>, or ssh $ADMIN_USER@<DHCP address> (sudo)."
-echo "Network config is the DHCP lease written out static by the installer;"
-echo "reserve that address on the router to keep it stable."
+if [ -n "$TARGET_IP_STATIC" ]; then
+    echo "After install: https://$TARGET_IP_STATIC:8006 (root / your password),"
+    echo "ssh root@$TARGET_IP_STATIC, or ssh $ADMIN_USER@$TARGET_IP_STATIC (sudo)."
+    echo "Static management IPv4 from answer.toml (from-answer); no DHCP lease involved."
+else
+    echo "After install: https://<DHCP address>:8006 (root / your password),"
+    echo "ssh root@<DHCP address>, or ssh $ADMIN_USER@<DHCP address> (sudo)."
+    echo "Network config is the DHCP lease written out static by the installer;"
+    echo "reserve that address on the router to keep it stable."
+fi

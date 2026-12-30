@@ -29,7 +29,7 @@ Autoinstall mode is fully unattended whole-disk install.
 
 Installed system: hostname `ubuntu` (or `--hostname NAME`), the --user admin account,
 Europe/London, gb keyboard, DHCP IPv4 + IPv6 (netplan dhcp4/dhcp6,
-machine; no static IP), openssh-server with password login. SSH to the
+machine; or static IPv4 with `--ip`), openssh-server with password login. SSH to the
 DHCP address from your router's leases. User/password via switch.sh
 `--user`/`--password` (required, no defaults).
 

@@ -16,6 +16,17 @@ HOSTNAME=${HOSTNAME_ENV:-alpine}
 PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
+# --ip static IPv4 from switch.sh (empty = DHCP, as before). IPv6 stays
+# autoconfig either way; gateway/DNS are switch.sh's router values.
+TARGET_IP_STATIC=${TARGET_IP_STATIC:-}
+TARGET_PREFIXLEN=${TARGET_PREFIXLEN:-}
+TARGET_NETMASK=${TARGET_NETMASK:-}
+if [ -n "$TARGET_IP_STATIC" ]; then
+    [ -n "$TARGET_NETMASK" ] && [ -n "$GATEWAY_IP" ] && [ -n "$DNS_IP" ] || { echo "ERROR: static --ip needs TARGET_NETMASK, GATEWAY_IP and DNS_IP (run via switch.sh --ip)" >&2; exit 1; }
+    NET_DESC="static IPv4 $TARGET_IP_STATIC/${TARGET_PREFIXLEN:-?} + IPv6 autoconfig"
+else
+    NET_DESC="DHCP IPv4 + IPv6 autoconfig"
+fi
 [ -n "$PXE_IP" ] && [ -n "$PXE_INTERFACE" ] || { echo "ERROR: PXE_IP/PXE_INTERFACE not set - run via switch.sh (auto-detects) or set both in env" >&2; exit 1; }
 # RELEASE env (e.g. 3.18.12) overrides ALPINE_VERSION; branch derived.
 # ARCH env from switch.sh: amd64 -> x86_64, i386 -> x86.
@@ -182,9 +193,9 @@ done
 # Point the served answers at the selected release's repos.
 sed -i "s|alpine/v[0-9.]*/|alpine/$ALPINE_BRANCH/|g" "$HTTP_ROOT"/answers/*.answers
 
-# Apply admin user / password hash / DHCP networking to served answers.
-# Idempotent: safe on an answers file kept from a previous run (also
-# scrubs any static-IP / hardcoded-nameserver lines an old file may have).
+# Apply admin user / password hash / networking to served answers.
+# Idempotent flip-flop: DHCP block <-> static (--ip) block on an answers
+# file kept from a previous run, nameserver line included (see below).
 # AUTO_INTERFACE stays 0: the block below names eth0 explicitly.
 for ans in "$HTTP_ROOT"/answers/*.answers; do
     ADMIN_USER=$ADMIN_USER \
@@ -192,13 +203,24 @@ for ans in "$HTTP_ROOT"/answers/*.answers; do
     BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL \
     PASSWORD_HASH_SHA512=$PASSWORD_HASH_SHA512 \
     SSH_PUBKEY="$SSH_PUBKEY" SSH_PASSWORD_AUTH="$SSH_PASSWORD_AUTH" \
+    TARGET_IP_STATIC="$TARGET_IP_STATIC" TARGET_NETMASK="$TARGET_NETMASK" \
+    GATEWAY_IP="$GATEWAY_IP" DNS_IP="$DNS_IP" \
     python3 - "$ans" <<'PYEOF'
 import os, re, sys
 path = sys.argv[1]
 s = open(path).read()
 user = os.environ["ADMIN_USER"]
-block = ('INTERFACESOPTS="auto lo\niface lo inet loopback\n\nauto eth0\n'
-         'iface eth0 inet dhcp\n\niface eth0 inet6 auto\n"')
+static_ip = os.environ.get("TARGET_IP_STATIC", "")
+if static_ip:
+    block = ('INTERFACESOPTS="auto lo\niface lo inet loopback\n\nauto eth0\n'
+             'iface eth0 inet static\n'
+             '\taddress ' + static_ip + '\n'
+             '\tnetmask ' + os.environ["TARGET_NETMASK"] + '\n'
+             '\tgateway ' + os.environ["GATEWAY_IP"] + '\n'
+             '\niface eth0 inet6 auto\n"')
+else:
+    block = ('INTERFACESOPTS="auto lo\niface lo inet loopback\n\nauto eth0\n'
+             'iface eth0 inet dhcp\n\niface eth0 inet6 auto\n"')
 s, n = re.subn(r'INTERFACESOPTS=".*?"', lambda m: block, s, count=1, flags=re.S)
 if not n:
     sys.exit("no INTERFACESOPTS in " + path)
@@ -224,12 +246,26 @@ for key in ("BOOTLOADER", "DISKLABEL"):
     s, n = re.subn(r"^export " + key + r"=.*$", "export " + key + "=" + val, s, flags=re.M)
     if not n:
         s += "\nexport " + key + "=" + val + "\n"
-# DHCP provides DNS; drop any hardcoded nameserver from an old answers file.
-s = re.sub(r"^printf 'nameserver [^']*' > \"$root/etc/resolv\.conf\"\n", "", s, flags=re.M)
+# resolv.conf in post-install: DHCP mode drops any hardcoded nameserver
+# (DHCP provides DNS); static mode writes DNS_IP explicitly (no DHCPv4).
+# Strip both lines first, then re-add in static mode: flip-flop safe.
+s = re.sub(r"^printf 'nameserver [^']*' > \"\$root/etc/resolv\.conf\"\n", "", s, flags=re.M)
+s = s.replace("# Static IPv4 (--ip): no DHCPv4 DNS, write it explicitly.\n", "")
+if static_ip:
+    dns_line = ("# Static IPv4 (--ip): no DHCPv4 DNS, write it explicitly.\n"
+                "printf 'nameserver " + os.environ["DNS_IP"] +
+                "\\n' > \"$root/etc/resolv.conf\"\n")
+    anchor = "# resolv.conf left to the DHCP client (DNS from DHCP)\n"
+    if anchor in s:
+        s = s.replace(anchor, anchor + dns_line, 1)
+    elif "\nPOSTEOF\n" in s:
+        s = s.replace("\nPOSTEOF\n", "\n" + dns_line + "POSTEOF\n", 1)
+    else:
+        sys.exit("no post-install anchor for resolv.conf in " + path)
 open(path, "w").write(s)
 PYEOF
 done
-echo "Answers: user=$ADMIN_USER, DHCP IPv4 + IPv6 autoconfig, BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL"
+echo "Answers: user=$ADMIN_USER, $NET_DESC, BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL"
 
 log "Building autoinstall overlay"
 stage=$(mktemp -d)

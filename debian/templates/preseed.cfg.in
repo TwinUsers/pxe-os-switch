@@ -3,9 +3,16 @@ d-i debian-installer/locale string en_GB.UTF-8
 d-i keyboard-configuration/xkb-keymap select gb
 d-i console-keymaps-at/keymap select gb
 
-# DHCP IPv4; IPv6 by autoconfig (SLAAC) on the installed system.
+# DHCP IPv4; IPv6 by autoconfig (SLAAC) on the installed system. __DHCP_LINE__
+# Static IPv4 (--ip); IPv6 by autoconfig (SLAAC) on the installed system. __STATIC_LINE__
 d-i netcfg/enable boolean true
 d-i netcfg/choose_interface select auto
+d-i netcfg/disable_autoconfig boolean true __STATIC_LINE__
+d-i netcfg/get_ipaddress string __TARGET_IP_STATIC__ __STATIC_LINE__
+d-i netcfg/get_netmask string __TARGET_NETMASK__ __STATIC_LINE__
+d-i netcfg/get_gateway string __GATEWAY_IP__ __STATIC_LINE__
+d-i netcfg/get_nameservers string __DNS_IP__ __STATIC_LINE__
+d-i netcfg/confirm_static boolean true __STATIC_LINE__
 d-i netcfg/get_hostname string __HOSTNAME__
 d-i netcfg/get_domain string lan
 
@@ -47,17 +54,26 @@ d-i grub-installer/bootdev string /dev/sda
 
 d-i finish-install/reboot_in_progress note
 
-# Guarantee networking at boot: netcfg writes the DHCPv4 stanza; add an
-# explicit inet6 auto (SLAAC + stateless DHCPv6 for DNS) stanza for the
-# same interface if netcfg didn't, and make sure it's auto/allow-hotplug.
+# Guarantee networking at boot: netcfg writes the DHCPv4 stanza; add an __DHCP_LINE__
+# explicit inet6 auto (SLAAC + stateless DHCPv6 for DNS) stanza for the __DHCP_LINE__
+# same interface if netcfg didn't, and make sure it's auto/allow-hotplug. __DHCP_LINE__
+# Guarantee networking at boot (static --ip): rewrite interfaces with the __STATIC_LINE__
+# static stanza (address/netmask/gateway) + inet6 auto for netcfg's iface, __STATIC_LINE__
+# and write resolv.conf (no DHCPv4 DNS). __STATIC_LINE__
 d-i preseed/late_command string \
-  iface=$(awk '/^iface .* inet dhcp/ {print $2; exit}' /target/etc/network/interfaces); \
-  if [ -n "$iface" ]; then \
-    grep -q "^iface $iface inet6" /target/etc/network/interfaces || \
-      printf 'iface %s inet6 auto\n' "$iface" >> /target/etc/network/interfaces; \
-    grep -qE "^(auto|allow-hotplug) $iface" /target/etc/network/interfaces || \
-      printf 'allow-hotplug %s\n' "$iface" >> /target/etc/network/interfaces; \
-  fi; \
+  iface=$(awk '/^iface .* inet dhcp/ {print $2; exit}' /target/etc/network/interfaces); \ __DHCP_LINE__
+  if [ -n "$iface" ]; then \ __DHCP_LINE__
+    grep -q "^iface $iface inet6" /target/etc/network/interfaces || \ __DHCP_LINE__
+      printf 'iface %s inet6 auto\n' "$iface" >> /target/etc/network/interfaces; \ __DHCP_LINE__
+    grep -qE "^(auto|allow-hotplug) $iface" /target/etc/network/interfaces || \ __DHCP_LINE__
+      printf 'allow-hotplug %s\n' "$iface" >> /target/etc/network/interfaces; \ __DHCP_LINE__
+  fi; \ __DHCP_LINE__
+  iface=$(awk '$1=="iface" && $2!="lo" && $3=="inet" {print $2; exit}' /target/etc/network/interfaces 2>/dev/null); \ __STATIC_LINE__
+  [ -n "$iface" ] || iface=$(ls /sys/class/net 2>/dev/null | grep -v '^lo$' | head -n 1); \ __STATIC_LINE__
+  if [ -n "$iface" ]; then \ __STATIC_LINE__
+    printf 'source /etc/network/interfaces.d/*\n\nauto lo\niface lo inet loopback\n\nallow-hotplug %s\niface %s inet static\n\taddress __TARGET_IP_STATIC__\n\tnetmask __TARGET_NETMASK__\n\tgateway __GATEWAY_IP__\n\tdns-nameservers __DNS_IP__\n\niface %s inet6 auto\n' "$iface" "$iface" "$iface" > /target/etc/network/interfaces; \ __STATIC_LINE__
+    printf 'nameserver __DNS_IP__\n' > /target/etc/resolv.conf 2>/dev/null || true; \ __STATIC_LINE__
+  fi; \ __STATIC_LINE__
   if [ -n '__SSH_PUBKEY__' ]; then \
     mkdir -p /target/home/__ADMIN_USER__/.ssh; \
     printf '%s\n' '__SSH_PUBKEY__' > /target/home/__ADMIN_USER__/.ssh/authorized_keys; \

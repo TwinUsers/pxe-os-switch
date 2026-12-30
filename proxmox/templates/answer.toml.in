@@ -11,13 +11,30 @@ mailto = "root@__FQDN__"
 timezone = "__TIMEZONE__"
 root-password-hashed = "__ADMIN_PASSWORD_HASH__"
 
-# from-dhcp: installer takes the DHCP lease it got during install and
-# writes it out as the host's static management config (vmbr0). That is
-# how Proxmox works - it does not run a DHCP client afterwards. Reserve
-# the address on the router if you want it stable. IPv6 SLAAC/DHCPv6
-# addresses seen during install are picked up too.
+# Management network on vmbr0. Proxmox never runs a DHCP client after
+# install; either way the result is a static config written by the
+# installer. (The installer environment itself still uses DHCP to
+# fetch this file over HTTP - that lease is not the host address in
+# from-answer mode.)
 [network]
-source = "from-dhcp"
+__DHCP_ONLY__# from-dhcp: take the DHCP lease received during install and write
+__DHCP_ONLY__# it out as the host config. Reserve the address on the router
+__DHCP_ONLY__# to keep it stable. IPv6 SLAAC/DHCPv6 seen during install is
+__DHCP_ONLY__# picked up too. No other [network] keys may be set in this mode.
+__DHCP_ONLY__source = "from-dhcp"
+__STATIC_ONLY__# from-answer (--ip via pxe-os-switch): static management IPv4
+__STATIC_ONLY__# exactly as given, independent of any DHCP lease. The filter
+__STATIC_ONLY__# picks the management NIC by udev ID_NET_NAME glob: first
+__STATIC_ONLY__# wired interface (en*/eth*). Multi-NIC target: make sure
+__STATIC_ONLY__# that is the PXE NIC. Note cidr/gateway/dns are single-family:
+__STATIC_ONLY__# this sets IPv4 only; unlike from-dhcp, IPv6 SLAAC/DHCPv6
+__STATIC_ONLY__# seen during install is not picked up (add an inet6 stanza
+__STATIC_ONLY__# to /etc/network/interfaces afterwards if you want it).
+__STATIC_ONLY__source = "from-answer"
+__STATIC_ONLY__cidr = "__TARGET_IP_STATIC__/__TARGET_PREFIXLEN__"
+__STATIC_ONLY__gateway = "__GATEWAY_IP__"
+__STATIC_ONLY__dns = "__DNS_IP__"
+__STATIC_ONLY__filter.ID_NET_NAME = "e*"
 
 [disk-setup]
 filesystem = "ext4"

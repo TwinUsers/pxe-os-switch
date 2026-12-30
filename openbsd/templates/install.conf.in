@@ -1,6 +1,9 @@
 System hostname = __HOSTNAME__
-IPv4 address = dhcp
+IPv4 address = __IPV4_ANSWER__
+Netmask = __TARGET_NETMASK__ __STATIC_LINE__
 IPv6 address = autoconf
+Default IPv4 route = __GATEWAY_IP__ __STATIC_LINE__
+DNS nameservers = __DNS_IP__ __STATIC_LINE__
 Password for root = __ADMIN_PASSWORD_HASH__
 Start sshd(8) by default = yes
 Allow root ssh login = no

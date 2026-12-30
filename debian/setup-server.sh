@@ -22,6 +22,19 @@ PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
+# --ip static IPv4 from switch.sh (empty = DHCP, as before). IPv6 stays
+# autoconfig either way; gateway/DNS are switch.sh's router values.
+# Static mode also makes the installer itself use that address (netcfg
+# disable_autoconfig) to fetch packages - fine on the same LAN.
+TARGET_IP_STATIC=${TARGET_IP_STATIC:-}
+TARGET_PREFIXLEN=${TARGET_PREFIXLEN:-}
+TARGET_NETMASK=${TARGET_NETMASK:-}
+if [ -n "$TARGET_IP_STATIC" ]; then
+    [ -n "$TARGET_NETMASK" ] && [ -n "$GATEWAY_IP" ] && [ -n "$DNS_IP" ] || { echo "ERROR: static --ip needs TARGET_NETMASK, GATEWAY_IP and DNS_IP (run via switch.sh --ip)" >&2; exit 1; }
+    SSH_ADDR=$TARGET_IP_STATIC
+else
+    SSH_ADDR="<DHCP address>"
+fi
 [ -n "$PXE_IP" ] && [ -n "$PXE_INTERFACE" ] || { echo "ERROR: PXE_IP/PXE_INTERFACE not set - run via switch.sh (auto-detects) or set both in env" >&2; exit 1; }
 [ -n "$ADMIN_USER_ENV" ] && ADMIN_USER=$ADMIN_USER_ENV
 # ADMIN_USER + PASSWORD_HASH_SHA512 from switch.sh --user/--password. No defaults.
@@ -116,6 +129,10 @@ render() {
         -e "s|__PXE_SUBNET__|$(sed_escape "$PXE_SUBNET")|g" \
         -e "s|__PXE_NETMASK__|$(sed_escape "$PXE_NETMASK")|g" \
         -e "s|__HTTP_PORT__|$(sed_escape "$HTTP_PORT")|g" \
+        -e "s|__GATEWAY_IP__|$(sed_escape "$GATEWAY_IP")|g" \
+        -e "s|__DNS_IP__|$(sed_escape "$DNS_IP")|g" \
+        -e "s|__TARGET_IP_STATIC__|$(sed_escape "$TARGET_IP_STATIC")|g" \
+        -e "s|__TARGET_NETMASK__|$(sed_escape "$TARGET_NETMASK")|g" \
         -e "s|__HOSTNAME__|$(sed_escape "$HOSTNAME")|g" \
         -e "s|__ADMIN_USER__|$(sed_escape "$ADMIN_USER")|g" \
         -e "s|__ADMIN_PASSWORD_HASH__|$(sed_escape "$ADMIN_PASSWORD_HASH")|g" \
@@ -129,7 +146,8 @@ render() {
         -e "s|__SSH_PUBKEY__|$(sed_escape "$SSH_PUBKEY")|g" \
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
-        "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi > "$2"
+        "$1" | { if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi; } \
+             | { if [ -n "$TARGET_IP_STATIC" ]; then sed -e 's| *__STATIC_LINE__||g' -e '/__DHCP_LINE__/d'; else sed -e 's| *__DHCP_LINE__||g' -e '/__STATIC_LINE__/d'; fi; } > "$2"
 }
 
 log "Rendering boot script, preseeds and configs"
@@ -186,4 +204,8 @@ if [ "$ALLOW_INSTALL" = 1 ]; then
 else
     echo "Probe mode: interactive installer, no partitioning answers. Disk untouched."
 fi
-echo "After install: ssh $ADMIN_USER@<DHCP address> (check router leases; sudo for root)."
+if [ -n "$TARGET_IP_STATIC" ]; then
+    echo "After install: ssh $ADMIN_USER@$SSH_ADDR (static IPv4 $TARGET_IP_STATIC/${TARGET_PREFIXLEN:-?} + IPv6 autoconfig; sudo for root)."
+else
+    echo "After install: ssh $ADMIN_USER@$SSH_ADDR (check router leases; sudo for root)."
+fi

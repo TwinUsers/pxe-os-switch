@@ -116,8 +116,9 @@ Reboot the target and repeat step 5 exactly. This time `i.sh`:
 - creates the --user admin account (wheel) with your password; root gets the same
   password so `su -` works (no doas/sudo in NetBSD base)
 - enables sshd, ntpd; sets hostname from DHCP (or `--hostname NAME`), timezone Europe/London
-- network: dhcpcd — DHCP IPv4 + IPv6 autoconfig, DNS from DHCP.
-  No static IP on the installed system (`TARGET_IP` is only the
+- network: dhcpcd — DHCP IPv4 + IPv6 autoconfig, DNS from DHCP
+  (or static IPv4 with `--ip`, dhcpcd then does IPv6 only).
+  `TARGET_IP` is only the
   install-time lease dnsmasq hands out during PXE)
 - installs the NetBSD bootloader
 - pings progress to the server (`started → partitioning → extracting →

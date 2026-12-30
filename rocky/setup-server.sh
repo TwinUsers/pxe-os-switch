@@ -6,6 +6,9 @@
 #   RELEASE=<version> e.g. 10 or 9 (major = latest point release; default 10)
 #   ALLOW_INSTALL=0 probe (interactive Anaconda, disk untouched)
 #   ALLOW_INSTALL=1 unattended kickstart, ERASES the target's disk
+#   TARGET_IP_STATIC=<ipv4> static IPv4 for the installed system
+#     (with TARGET_NETMASK or TARGET_PREFIXLEN, GATEWAY_IP, DNS_IP);
+#     empty/unset = DHCP. IPv6 stays auto either way.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ARCH=${ARCH:-amd64}
@@ -22,6 +25,10 @@ PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
+# --ip from switch.sh: static IPv4 for installed system; empty = DHCP.
+TARGET_IP_STATIC=${TARGET_IP_STATIC:-}
+TARGET_PREFIXLEN=${TARGET_PREFIXLEN:-}
+TARGET_NETMASK=${TARGET_NETMASK:-}
 [ -n "$PXE_IP" ] && [ -n "$PXE_INTERFACE" ] || { echo "ERROR: PXE_IP/PXE_INTERFACE not set - run via switch.sh (auto-detects) or set both in env" >&2; exit 1; }
 [ -n "$ADMIN_USER_ENV" ] && ADMIN_USER=$ADMIN_USER_ENV
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
@@ -38,6 +45,27 @@ if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=fal
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
+
+# Kickstart network args: DHCP by default; static IPv4 when --ip given
+# (rendered into ks.cfg.in as __BOOTPROTO_ARGS__; IPv6 auto either way).
+if [ -n "$TARGET_IP_STATIC" ]; then
+    [ -n "$GATEWAY_IP" ] || die "TARGET_IP_STATIC requires GATEWAY_IP (use switch.sh --ip)"
+    [ -n "$DNS_IP" ] || die "TARGET_IP_STATIC requires DNS_IP (use switch.sh --ip)"
+    if [ -z "$TARGET_NETMASK" ]; then
+        case "$TARGET_PREFIXLEN" in ""|*[!0-9]*) die "TARGET_IP_STATIC requires TARGET_NETMASK or TARGET_PREFIXLEN (use switch.sh --ip)" ;; esac
+        [ "$TARGET_PREFIXLEN" -le 32 ] || die "TARGET_PREFIXLEN must be 0-32 (got: $TARGET_PREFIXLEN)"
+        _bits=$TARGET_PREFIXLEN; TARGET_NETMASK=""
+        for _i in 1 2 3 4; do
+            if [ "$_bits" -ge 8 ]; then _octet=255; _bits=$((_bits - 8))
+            elif [ "$_bits" -le 0 ]; then _octet=0
+            else _octet=$((256 - (1 << (8 - _bits)))); _bits=0; fi
+            TARGET_NETMASK="${TARGET_NETMASK:+$TARGET_NETMASK.}$_octet"
+        done
+    fi
+    BOOTPROTO_ARGS="--bootproto=static --ip=$TARGET_IP_STATIC --netmask=$TARGET_NETMASK --gateway=$GATEWAY_IP --nameserver=$DNS_IP"
+else
+    BOOTPROTO_ARGS="--bootproto=dhcp"
+fi
 
 case "$ARCH" in
     amd64) ;;
@@ -93,6 +121,7 @@ render() {
         -e "s|__PXE_NETMASK__|$(sed_escape "$PXE_NETMASK")|g" \
         -e "s|__HTTP_PORT__|$(sed_escape "$HTTP_PORT")|g" \
         -e "s|__HOSTNAME__|$(sed_escape "$HOSTNAME")|g" \
+        -e "s|__BOOTPROTO_ARGS__|$(sed_escape "$BOOTPROTO_ARGS")|g" \
         -e "s|__ADMIN_USER__|$(sed_escape "$ADMIN_USER")|g" \
         -e "s|__ADMIN_PASSWORD_HASH__|$(sed_escape "$ADMIN_PASSWORD_HASH")|g" \
         -e "s|__TIMEZONE__|$(sed_escape "$TIMEZONE")|g" \
@@ -154,4 +183,8 @@ if [ "$ALLOW_INSTALL" = 1 ]; then
 else
     echo "Probe mode: interactive Anaconda, no kickstart. Disk untouched."
 fi
-echo "After install: ssh $ADMIN_USER@<DHCP address> (check router leases; sudo for root, root locked)."
+if [ -n "$TARGET_IP_STATIC" ]; then
+    echo "After install: ssh $ADMIN_USER@$TARGET_IP_STATIC (static IPv4; sudo for root, root locked)."
+else
+    echo "After install: ssh $ADMIN_USER@<DHCP address> (check router leases; sudo for root, root locked)."
+fi

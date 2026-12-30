@@ -10,6 +10,12 @@ ADMIN_PASSWORD_HASH='__ADMIN_PASSWORD_HASH__'
 HOSTNAME="__HOSTNAME__"
 TIMEZONE="__TIMEZONE__"
 FIRMWARE_REQ="__FIRMWARE__"
+# Static IPv4 (--ip via switch.sh); empty = DHCP. Gateway/DNS are the
+# server's LAN gateway unless switch.sh was told otherwise.
+TARGET_IP_STATIC="__TARGET_IP_STATIC__"
+TARGET_PREFIXLEN="__TARGET_PREFIXLEN__"
+GATEWAY_IP="__GATEWAY_IP__"
+DNS_IP="__DNS_IP__"
 
 MAC=$(ip -o link show | grep -v ' lo:' | grep -oE 'link/ether [0-9a-f:]{17}' | head -n 1 | cut -d' ' -f2)
 status() {
@@ -50,6 +56,17 @@ for i in $(seq 1 30); do
 done
 getent hosts geo.mirror.pkgbuild.com >/dev/null 2>&1 || \
     die "no DNS/internet on target; pacstrap cannot download packages"
+
+# Static IPv4 goes on the interface carrying the live env's default
+# route (the PXE/DHCP NIC). Predictable naming is the same in the
+# installed system, so the name is valid in its dhcpcd.conf. Resolve
+# it now, before the disk is erased, so a miss aborts untouched.
+IFACE=""
+if [ -n "$TARGET_IP_STATIC" ]; then
+    IFACE=$(ip -4 route show default | awk '{print $5; exit}')
+    [ -n "$IFACE" ] || die "static IP requested but no default-route interface found"
+    echo "Static IPv4: $TARGET_IP_STATIC/$TARGET_PREFIXLEN on $IFACE, gateway $GATEWAY_IP, DNS $DNS_IP"
+fi
 
 status partitioning
 # GPT in both modes: ESP for UEFI, bios_grub partition for BIOS, ext4 root.
@@ -110,7 +127,20 @@ useradd -m -G wheel -s /bin/bash "$ADMIN_USER"
 usermod -p '$ADMIN_PASSWORD_HASH' "$ADMIN_USER"
 usermod -p '$ADMIN_PASSWORD_HASH' root
 sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
-# DHCP IPv4 + IPv6 autoconfig via dhcpcd (default config does both).
+# Networking via dhcpcd: DHCP IPv4 by default; with --ip, a static
+# IPv4 block for the PXE interface. Either way dhcpcd still does
+# IPv6 RA autoconfig + DHCPv6 (a static ip_address only replaces
+# DHCPv4 on that interface).
+if [ -n "$TARGET_IP_STATIC" ]; then
+    cat >> /etc/dhcpcd.conf <<DHCPCD
+
+# Static IPv4 from pxe-os-switch --ip; IPv6 RA/DHCPv6 still via dhcpcd.
+interface $IFACE
+static ip_address=$TARGET_IP_STATIC/$TARGET_PREFIXLEN
+static routers=$GATEWAY_IP
+static domain_name_servers=$DNS_IP
+DHCPCD
+fi
 if [ -n '__SSH_PUBKEY__' ]; then
     install -d -m 700 -o "$ADMIN_USER" -g "$ADMIN_USER" "/home/$ADMIN_USER/.ssh"
     printf '%s\n' '__SSH_PUBKEY__' > "/home/$ADMIN_USER/.ssh/authorized_keys"

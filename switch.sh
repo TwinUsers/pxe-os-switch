@@ -115,7 +115,6 @@ case "$os" in
     : # amd64 bios/uefi both supported (GRUB either way)
     ;;
 esac
-[ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 [ "$arch" = amd64 ] && echo "NOTE: amd64 needs a 64-bit CPU on the target."
 # Default releases; --release overrides.
 case "$os:$arch" in
@@ -130,7 +129,7 @@ if [ "$os" = alpine ] && [ "$arch" = i386 ]; then
 fi
 
 # Password hashes from the required password; nothing baked into the kit.
-hash_sha512= hash_bcrypt=
+hash_sha512='' hash_bcrypt=''
 if [ -n "$password" ]; then
   hash_sha512=$(printf %s "$password" | openssl passwd -6 -stdin) || {
     echo "openssl passwd -6 failed; cannot hash password" >&2; exit 1; }
@@ -190,6 +189,7 @@ fi
 if { [ "$os" = netbsd ] || [ "$os" = openbsd ]; } && [ -z "$mac" ]; then
   echo "$os needs --mac aa:bb:cc:dd:ee:ff (its dnsmasq serves DHCP only to the target)" >&2; exit 1
 fi
+[ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 # Server address/interface: flags > env > auto-detect from default route.
 iface=${iface:-${PXE_INTERFACE:-$(ip -4 route show default | awk '{print $5; exit}')}}
 server_ip=${server_ip:-${PXE_IP:-$(ip -4 -o addr show dev "$iface" | awk '{split($4,a,"/"); print a[1]; exit}')}}

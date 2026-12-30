@@ -383,12 +383,33 @@ list for the hostname (OS name or your `--hostname`). With `--ip`,
 SSH to that address — and make sure it's outside the router's DHCP
 pool or reserved there, or another machine may hold the same address.
 
+## Development
+
+```sh
+./tests/run.sh
+```
+
+No sudo, no network, and no setup is run for real. The tests check
+shell syntax (`bash -n` / `sh -n` on scripts and templates), ShellCheck
+at warning level when installed, `switch.sh` refusal cases (unknown OS,
+missing `--user`/password, bad hostname/`--ip`, key-only SSH without a
+key, unsupported arch/firmware combos, NetBSD/OpenBSD without `--mac`),
+that every template placeholder is substituted by its setup script,
+that README examples/options match `switch.sh`, and that no personal
+or machine-specific values are baked into the kit.
+
+GitHub Actions (`.github/workflows/test.yml`) runs the same script on
+every push and pull request, with ShellCheck installed, and uploads a
+tarball of the kit as a build artifact.
+
 ## Repository layout
 
 ```text
 pxe-os-switch/
 ├── switch.sh            # entry point: validate, hash, disable others, dispatch
 ├── README.md            # this file
+├── tests/run.sh         # local + CI tests (no sudo, no network)
+├── .github/workflows/   # GitHub Actions: run tests, upload tarball
 ├── netbsd/              # one folder per OS, each with:
 ├── alpine/              #   README.md       per-OS notes and caveats
 ├── debian/              #   config.env      defaults (release, timezone, ...)

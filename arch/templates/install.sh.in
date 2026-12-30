@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Arch Linux unattended install, fetched via archiso `script=` cmdline.
+# ERASES the first disk on the target. Served over plain HTTP on the LAN;
+# contains the admin password hash - LAN only, like the other kits.
+set -euo pipefail
+
+SERVER="http://__PXE_IP__:__HTTP_PORT__"
+ADMIN_USER="__ADMIN_USER__"
+ADMIN_PASSWORD_HASH='__ADMIN_PASSWORD_HASH__'
+HOSTNAME="__HOSTNAME__"
+TIMEZONE="__TIMEZONE__"
+
+MAC=$(ip -o link show | grep -v ' lo:' | grep -oE 'link/ether [0-9a-f:]{17}' | head -n 1 | cut -d' ' -f2)
+status() {
+    [ -n "$MAC" ] && curl -fsS -o /dev/null "$SERVER/status/$MAC/$1" >/dev/null 2>&1 || true
+    echo "== arch-pxe: $1"
+}
+die() { echo "ERROR: $*" >&2; status failed; exit 1; }
+trap 'status failed' ERR
+
+status started
+[ "$(id -u)" -eq 0 ] || die "must run as root (archiso autologin does)"
+command -v pacstrap >/dev/null || die "pacstrap not found - not an archiso live environment?"
+
+# First real disk (sda/nvme0n1/vda...), skipping loop/rom devices.
+DISK_NAME=$(lsblk -dno NAME,TYPE | awk '$2 == "disk" {print $1; exit}')
+[ -n "$DISK_NAME" ] || die "no disk found"
+DISK="/dev/$DISK_NAME"
+case "$DISK_NAME" in nvme*|mmcblk*) P="${DISK}p" ;; *) P="$DISK" ;; esac
+echo "Installing Arch to $DISK (ERASING it)"
+
+if [ -d /sys/firmware/efi ]; then UEFI=1; else UEFI=0; fi
+
+# pacstrap needs working DNS + internet on the target. The live env gets
+# DHCP from systemd-networkd; wait briefly for it to settle.
+for i in $(seq 1 30); do
+    getent hosts geo.mirror.pkgbuild.com >/dev/null 2>&1 && break
+    sleep 2
+done
+getent hosts geo.mirror.pkgbuild.com >/dev/null 2>&1 || \
+    die "no DNS/internet on target; pacstrap cannot download packages"
+
+status partitioning
+# GPT in both modes: ESP for UEFI, bios_grub partition for BIOS, ext4 root.
+# Swap is a 2 GiB swapfile created after pacstrap.
+if [ "$UEFI" = 1 ]; then
+    sfdisk "$DISK" <<EOF
+label: gpt
+size=512MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="ESP"
+type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name="root"
+EOF
+else
+    sfdisk "$DISK" <<EOF
+label: gpt
+size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name="bios_grub"
+type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name="root"
+EOF
+fi
+sleep 2
+ROOT_PART="${P}2"
+mkfs.ext4 -F -L arch-root "$ROOT_PART"
+mount "$ROOT_PART" /mnt
+if [ "$UEFI" = 1 ]; then
+    mkfs.fat -F 32 -n ESP "${P}1"
+    mkdir -p /mnt/boot/efi
+    mount "${P}1" /mnt/boot/efi
+fi
+
+status pacstrap
+PKGS="base linux linux-firmware grub dhcpcd openssh sudo"
+[ "$UEFI" = 1 ] && PKGS="$PKGS efibootmgr"
+# shellcheck disable=SC2086
+pacstrap -K /mnt $PKGS
+
+status configuring
+genfstab -U /mnt >> /mnt/etc/fstab
+# 2 GiB swapfile.
+fallocate -l 2G /mnt/swapfile
+chmod 600 /mnt/swapfile
+mkswap /mnt/swapfile
+echo "/swapfile none swap defaults 0 0" >> /mnt/etc/fstab
+
+# Root gets the same password as the admin user (documented in README);
+# sudo via wheel is the normal path.
+arch-chroot /mnt /bin/bash -euo pipefail <<CHROOT
+ln -sf "/usr/share/zoneinfo/$TIMEZONE" /etc/localtime
+hwclock --systohc
+sed -i 's/^#en_GB.UTF-8 UTF-8/en_GB.UTF-8 UTF-8/' /etc/locale.gen
+locale-gen
+echo "LANG=en_GB.UTF-8" > /etc/locale.conf
+echo "KEYMAP=uk" > /etc/vconsole.conf
+echo "$HOSTNAME" > /etc/hostname
+cat > /etc/hosts <<HOSTS
+127.0.0.1 localhost
+::1 localhost
+127.0.1.1 $HOSTNAME.localdomain $HOSTNAME
+HOSTS
+useradd -m -G wheel -s /bin/bash "$ADMIN_USER"
+usermod -p '$ADMIN_PASSWORD_HASH' "$ADMIN_USER"
+usermod -p '$ADMIN_PASSWORD_HASH' root
+sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
+# DHCP IPv4 + IPv6 autoconfig via dhcpcd (default config does both).
+systemctl enable dhcpcd sshd
+mkinitcpio -P
+if [ "$UEFI" = 1 ]; then
+    grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=GRUB
+else
+    grub-install --target=i386-pc "$DISK"
+fi
+grub-mkconfig -o /boot/grub/grub.cfg
+CHROOT
+
+status done
+umount -R /mnt || true
+echo "Arch installed on $DISK. Rebooting in 10s; PXE will boot local disk (done marker)."
+sleep 10
+reboot

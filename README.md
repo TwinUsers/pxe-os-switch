@@ -1,6 +1,6 @@
 # PXE OS switch
 
-One Debian PXE server , four installers. Switching
+One Debian PXE server , five installers. Switching
 disables the other OSes' dnsmasq/nginx/watcher config and runs the chosen
 setup. Default is probe mode (installer boots, disk untouched);
 `--install` makes the next PXE boot erase and install.
@@ -10,6 +10,7 @@ sudo ./switch.sh netbsd  --user alice [--arch i386]       [--release X] [--insta
 sudo ./switch.sh alpine  --user alice [--arch amd64|i386] [--release X] [--install]
 sudo ./switch.sh debian  --user alice [--arch i386|amd64] [--release X] [--install]
 sudo ./switch.sh ubuntu  --user alice [--arch amd64]      [--release X] [--install]
+sudo ./switch.sh arch    [--arch amd64]         [--release X] [--install]
 ```
 
 `--user NAME` and a password (`--password PASS` or the `PXE_PASSWORD`
@@ -22,6 +23,7 @@ baked-in password/hash anywhere in the kit.
 | Alpine | 3.18.12 (EOL) | 3.25.1 (latest) | iPXE + answer file, GRUB |
 | Debian | 12 bookworm | 13 trixie | iPXE + preseed |
 | Ubuntu | dropped after 18.04 | 24.04 LTS | iPXE + autoinstall |
+| Arch | dropped 2017 | latest (rolling) | iPXE + archiso script |
 
 i386 builds suit old 32-bit hardware; amd64 needs a 64-bit CPU.
 Debian 12 i386 has no SSE2 requirement. Alpine current needs SSE2, hence 3.18 (end-of-life, LAN
@@ -57,3 +59,7 @@ Probe first after every switch, then re-run with `--install`.
 Per-OS details and caveats: each subfolder's README.md
 (netbsd also has INSTRUCTIONS.md). Only the NetBSD path is proven on the
 hardware; the rest are syntax/render-checked, not hardware-tested.
+
+LAN only: PXE relies on DHCP broadcasts, so server and target must be
+on the same subnet. Do not expose port 8080 beyond the LAN - the
+preseed/answers contain the password hash over plain HTTP.

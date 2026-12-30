@@ -1,0 +1,16 @@
+server {
+    listen __PXE_IP__:__HTTP_PORT__;
+    server_name _;
+    root __HTTP_ROOT__;
+    autoindex off;
+    access_log /var/log/nginx/arch-pxe-access.log;
+
+    location /status/ {
+        access_log /var/log/nginx/arch-pxe-status.log;
+        return 204;
+    }
+
+    location / {
+        try_files $uri =404;
+    }
+}

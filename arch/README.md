@@ -1,0 +1,54 @@
+# Arch Linux PXE install
+
+Arch live environment over PXE from the Debian/Pi server. dnsmasq runs
+proxyDHCP + TFTP (router stays DHCP server), iPXE chainloads the archiso
+kernel/initramfs over HTTP on port 8080, and the live env downloads
+`airootfs.sfs` (~1.1 GB) into RAM via `archiso_http_srv`.
+
+```sh
+# via switch.sh (sets user/password hash for you):
+sudo ../switch.sh arch --user alice --arch amd64            # latest ISO, probe
+sudo ../switch.sh arch --user alice --arch amd64 --install  # erases first disk
+sudo ../switch.sh arch --user alice --release 2026.12.01    # pinned ISO
+# direct setup also works but needs ADMIN_USER + PASSWORD_HASH_SHA512 env.
+```
+
+- **amd64 only.** Official Arch dropped i686 in 2017; Arch32 is a
+  separate project and not supported here. `--arch i386` refuses.
+- `RELEASE=latest` (default) or an ISO version `YYYY.MM.01` from
+  geo.mirror.pkgbuild.com. The ~1.3 GB ISO is cached in
+  `/srv/arch-pxe/cache/` so re-runs don't re-download it.
+- `ALLOW_INSTALL=0` (default): probe. Live shell boots, no install
+  script, disk untouched.
+- `ALLOW_INSTALL=1`: kernel cmdline gets
+  `script=http://<server>:8080/install.sh`; archiso's automated-script
+  hook fetches and runs it on login. It **erases the first disk**
+  (sda/nvme0n1/vda...), GPT + ext4 root + 2 GiB swapfile, ESP on UEFI /
+  bios_grub partition on BIOS, `pacstrap base linux linux-firmware grub
+  dhcpcd openssh sudo` (+efibootmgr on UEFI), GRUB either way. Status
+  pings (`started/partitioning/pacstrap/configuring/done/failed`) go to
+  the watcher; on `done` the MAC is marked and later PXE boots go to the
+  local disk. Delete `/srv/arch-pxe/www/done/<mac>` to reinstall.
+
+Installed system: hostname `arch`, the --user admin account (wheel +
+sudo; **root password is the same as the user's**), Europe/London,
+en_GB locale, uk keymap, DHCP IPv4 + IPv6 autoconfig via dhcpcd (no
+static IP), sshd on. SSH to the DHCP address from your router's leases.
+User/password via switch.sh `--user`/`--password` (required, no
+defaults).
+
+Caveats:
+
+- Untested on hardware; syntax/render-checked only. Arch has no real
+  unattended installer - this is a scripted manual install, so more
+  moving parts than preseed/autoinstall.
+- Target needs internet during install (pacstrap downloads packages
+  from Arch mirrors) and 2 GB+ RAM (airootfs is copied to RAM).
+- The install script contains the password hash and is served over
+  plain HTTP on the LAN, same as the other kits. LAN only.
+- `checksum=y cms_verify=y` are on: the live env verifies airootfs
+  against the sha512 + CMS signature extracted from the ISO. If a
+  future ISO changes layout (e.g. airootfs.erofs), setup extracts the
+  whole `arch/x86_64/` tree either way, but this is unproven.
+- First-disk detection is `lsblk` order; a target with several disks
+  may not pick the one you expect. Probe first and check `lsblk`.

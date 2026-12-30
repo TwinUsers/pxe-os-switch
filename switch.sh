@@ -30,8 +30,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
-case "$os" in netbsd|alpine|debian|ubuntu) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--install]" >&2; exit 1;;
+case "$os" in netbsd|alpine|debian|ubuntu|arch) ;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--install]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 [ -n "$admin_user" ] || { echo "--user NAME is required (no default user)" >&2; exit 1; }
@@ -42,11 +42,13 @@ esac
 [ -n "$password" ] || { echo "password required: --password PASS or PXE_PASSWORD env (no default password)" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 
-[ "$os" = alpine ] && [ $arch_set = 0 ] && arch=amd64
+{ [ "$os" = alpine ] || [ "$os" = arch ]; } && [ $arch_set = 0 ] && arch=amd64
 # Arch availability per OS.
 case "$os:$arch" in
   netbsd:amd64)
     echo "$os kit is i386-only" >&2; exit 1;;
+  arch:i386)
+    echo "Arch dropped i686 in 2017 (Arch32 is separate); use --arch amd64" >&2; exit 1;;
   ubuntu:i386)
     echo "Ubuntu dropped i386 after 18.04; use --arch amd64" >&2; exit 1;;
 esac
@@ -55,7 +57,7 @@ esac
 case "$os:$arch" in
   netbsd:*)  def=11.1;;   alpine:amd64) def=3.25.1;;  alpine:i386) def=3.18.12;;
   debian:i386) def=12;;   debian:amd64) def=13;;
-  ubuntu:*)  def=24.04;;
+  ubuntu:*)  def=24.04;;  arch:*) def=latest;;
 esac
 release=${release:-$def}
 if [ "$os" = alpine ] && [ "$arch" = i386 ]; then
@@ -108,7 +110,7 @@ gateway=${gateway:-${GATEWAY_IP:-$(ip -4 route show default | awk '{print $3; ex
 [ -n "$iface" ] && [ -n "$server_ip" ] || { echo "could not auto-detect server IP/interface; use --server-ip and --interface" >&2; exit 1; }
 echo "PXE server: $server_ip on $iface (gateway $gateway)"
 echo "==> Disabling other OS PXE configs"
-for other in netbsd alpine debian ubuntu; do
+for other in netbsd alpine debian ubuntu arch; do
   [ "$other" = "$os" ] && continue
   rm -f "/etc/dnsmasq.d/${other}-pxe.conf" \
         "/etc/nginx/sites-enabled/${other}-pxe" \
@@ -137,5 +139,6 @@ case "$os" in
   alpine) echo "Target: PXE -> iPXE menu auto-starts Alpine $release/$arch installer after 10s.";;
   debian) echo "Target: PXE -> iPXE -> Debian installer ($([ $arch = i386 ] && echo '12 bookworm' || echo '13 trixie')).";;
   ubuntu) echo "Target: PXE -> iPXE -> Ubuntu 24.04 installer (needs 2GB+ RAM, fetches ISO).";;
+  arch) echo "Target: PXE -> iPXE -> Arch live env ($release); install script auto-runs only with --install.";;
 esac
 echo "Watch: journalctl -u dnsmasq -f"

@@ -48,8 +48,6 @@ esac
 { [ "$os" = alpine ] || [ "$os" = arch ]; } && [ $arch_set = 0 ] && arch=amd64
 # Arch availability per OS.
 case "$os:$arch" in
-  netbsd:amd64)
-    echo "$os kit is i386-only" >&2; exit 1;;
   arch:i386)
     echo "Arch dropped i686 in 2017 (Arch32 is separate); use --arch amd64" >&2; exit 1;;
   ubuntu:i386)
@@ -61,7 +59,7 @@ esac
 fw_refuse() { echo "$os/$arch: $1" >&2; exit 1; }
 case "$os" in
   netbsd)
-    [ "$firmware" = uefi ] && fw_refuse "BIOS only (pxeboot_ia32 + MBR install); --firmware uefi not supported"
+    [ "$firmware" = uefi ] && fw_refuse "BIOS only (pxeboot_ia32 + MBR install, both arches; NetBSD UEFI PXE via bootx64.efi is unverified here); boot the target in BIOS/CSM mode"
     ;;
   alpine|debian)
     if [ "$arch" = i386 ] && [ "$firmware" = uefi ]; then
@@ -161,7 +159,7 @@ ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac PXE_IP=$serve
 echo
 echo "PXE server now serves: $os/$arch release $release, user=$admin_user (probe=$([ $install = 1 ] && echo no || echo yes))"
 case "$os" in
-  netbsd) echo "Target: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd ex0; ftp http://$server_ip:8080/i.sh; sh i.sh";;
+  netbsd) echo "Target: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd <iface>; ftp http://$server_ip:8080/i.sh; sh i.sh";;
   alpine) echo "Target: PXE -> iPXE menu auto-starts Alpine $release/$arch installer after 10s.";;
   debian) echo "Target: PXE -> iPXE -> Debian installer ($([ $arch = i386 ] && echo '12 bookworm' || echo '13 trixie')).";;
   ubuntu) echo "Target: PXE -> iPXE -> Ubuntu 24.04 installer (needs 2GB+ RAM, fetches ISO).";;

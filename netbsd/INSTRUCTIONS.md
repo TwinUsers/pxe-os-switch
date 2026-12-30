@@ -1,9 +1,9 @@
 # NetBSD 11.1 PXE install — target machine
 
-End state: NetBSD 11.1 i386 on the target's disk, hostname `netbsd`,
+End state: NetBSD 11.1 (i386 default, or amd64 with --arch amd64) on the target's disk, hostname `netbsd`,
 the admin user you pass to switch.sh (`--user`/`--password`, both
 required — no default user/password in the kit), sshd + ntpd on, DHCP
-IPv4 + IPv6 autoconfig on ex0 (dhcpcd). Root has the
+IPv4 + IPv6 autoconfig (dhcpcd). Root has the
 same password (NetBSD base has no doas/sudo), so `su -` from that user works. Native NetBSD bootloader (not GRUB).
 
 ## 1. target BIOS (one time, monitor + keyboard attached)
@@ -68,7 +68,7 @@ sudo ADMIN_USER=alice PASSWORD_HASH_BCRYPT='<bcrypt hash>' ./setup-server.sh
 # (or just use ../switch.sh netbsd --user alice, which does this for you)
 ```
 
-It installs dnsmasq + nginx, downloads NetBSD 11.1 i386 pxeboot, the INSTALL
+It installs dnsmasq + nginx, downloads NetBSD 11.1 pxeboot (selected arch), the INSTALL
 kernel and the sets (SHA512-verified), renders the configs and the install
 script, opens firewall ports if ufw is active, and starts everything.
 Re-running it is safe; it backs up the old dnsmasq config.
@@ -90,10 +90,10 @@ journalctl -u dnsmasq -u netbsd-pxe-watcher -f
 3. At the shell prompt type exactly (use your server IP):
 
    ```sh
-   dhcpcd ex0; ftp http://192.168.1.10:8080/i.sh; sh i.sh
+   dhcpcd <iface>; ftp http://192.168.1.10:8080/i.sh; sh i.sh
    ```
 
-   `ex0` is the target's 3Com 3C920 NIC.
+   `ifconfig -l` lists interfaces (ex0, wm0, re0, ...).
 4. With `ALLOW_INSTALL=0` the script pings the server and exits:
    `ERROR: probe only...` on the target, and `installer <mac>: started` /
    `failed` in the watcher log. Disk untouched. That proves the whole chain.
@@ -111,12 +111,12 @@ sudo ./setup-server.sh
 
 Reboot the target and repeat step 5 exactly. This time `i.sh`:
 
-- partitions `wd0`: MBR, one NetBSD partition, FFSv2 root + 1 GB swap
+- partitions the first disk (sd0/wd0/ld0 auto-detected): MBR, one NetBSD partition, FFSv2 root + 1 GB swap
 - extracts the sets over HTTP
 - creates the --user admin account (wheel) with your password; root gets the same
   password so `su -` works (no doas/sudo in NetBSD base)
 - enables sshd, ntpd; sets hostname `netbsd`, timezone Europe/London
-- network on ex0: dhcpcd — DHCP IPv4 + IPv6 autoconfig, DNS from DHCP.
+- network: dhcpcd — DHCP IPv4 + IPv6 autoconfig, DNS from DHCP.
   No static IP on the installed system (`TARGET_IP` is only the
   install-time lease dnsmasq hands out during PXE)
 - installs the NetBSD bootloader
@@ -143,7 +143,7 @@ Post-install basics worth doing:
 
 ```sh
 pkgin update               # as root, after: pkg_add pkgin
-uname -a                   # confirm NetBSD 11.1 i386
+uname -a                   # confirm NetBSD 11.1 and arch
 df -h                      # disk layout
 ```
 
@@ -156,11 +156,11 @@ df -h                      # disk layout
 - **pxeboot loads but kernel doesn't:** TFTP blocked or wrong PXE_IP.
   Check `journalctl -u dnsmasq -f` for TFTP requests; ufw ports 67/69 UDP
   and 8080 TCP must be open on the server.
-- **`ftp` fails in the installer shell:** `dhcpcd ex0` didn't get an address,
-  or wrong server IP in the URL. Run `ifconfig ex0` to check; during
+- **`ftp` fails in the installer shell:** `dhcpcd <iface>` didn't get an address,
+  or wrong server IP in the URL. Run `ifconfig` to check; during
   install the target should have the install-time lease `TARGET_IP`.
-- **`wd0 not found` / disk errors:** disk jumper/cable, or the disk is dead.
-  In the installer shell: `dmesg | grep wd` and `disklabel wd0`.
+- **disk not found / disk errors:** check cabling/controller mode (AHCI vs RAID).
+  In the installer shell: `dmesg | grep -E "sd0|wd0|ld0"` and `disklabel sd0` (or wd0).
 - **Install done but it PXE-boots into sysinst again:** hard drive isn't
   first in Boot Sequence yet — see step 7. Don't re-run `i.sh` with
   `ALLOW_INSTALL=1` or it will reinstall over your system. Set it back to 0

@@ -1,12 +1,16 @@
 #!/bin/sh
 # NetBSD unattended install for the target. Runs in the INSTALL ramdisk shell.
-# ERASES wd0 completely when ALLOW_INSTALL=1.
+# ERASES the first disk (wd0/sd0/ld0) completely when ALLOW_INSTALL=1.
 set -u
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 SERVER=http://__PXE_IP__:__HTTP_PORT__
 SETS="__NETBSD_SETS__"
-DISK=wd0
-MAC=$(ifconfig ex0 2>/dev/null | awk '/address:/ {print $2}')
+DISK=
+for d in sd0 wd0 ld0; do
+    [ -e /dev/${d}d ] && { DISK=$d; break; }
+done
+IFACE=$(ifconfig -l | tr ' ' '\n' | grep -v '^lo' | head -n 1)
+MAC=$(ifconfig "$IFACE" 2>/dev/null | awk '/address:/ {print $2}')
 
 status() {
     [ -n "$MAC" ] && ftp -o /dev/null "$SERVER/status/$MAC/$1" >/dev/null 2>&1
@@ -17,7 +21,7 @@ die() { echo "ERROR: $*"; status failed; exit 1; }
 status started
 [ "__ALLOW_INSTALL__" = 1 ] || die "probe only: ALLOW_INSTALL=0 on the server, disk untouched"
 case "__ADMIN_PASSWORD_HASH__" in *REPLACE_WITH*) die "password hash placeholder still set";; esac
-[ -e /dev/${DISK}d ] || die "$DISK not found"
+[ -n "$DISK" ] || die "no disk found (looked for sd0 wd0 ld0)"
 
 sectors=$(disklabel $DISK 2>/dev/null | awk '/total sectors:/ {print $3}')
 [ -n "$sectors" ] && [ "$sectors" -gt 8388608 ] || die "disk too small or unreadable: $sectors sectors"
@@ -102,11 +106,11 @@ chroot /mnt usermod -p '__ADMIN_PASSWORD_HASH__' __ADMIN_USER__ || die "setting 
 cp /mnt/usr/mdec/boot /mnt/boot
 cat > /mnt/boot.cfg <<EOF
 timeout=3
-banner=NetBSD __NETBSD_VERSION__ on target
+banner=NetBSD __NETBSD_VERSION__ __NETBSD_ARCH__ on target
 menu=Boot NetBSD:boot netbsd
 menu=Boot single user:boot netbsd -s
 EOF
-installboot -m i386 -o timeout=3 /dev/r${DISK}a /mnt/usr/mdec/bootxx_ffsv2 || die "installboot failed"
+installboot -m __NETBSD_ARCH__ -o timeout=3 /dev/r${DISK}a /mnt/usr/mdec/bootxx_ffsv2 || die "installboot failed"
 
 sync
 umount /mnt

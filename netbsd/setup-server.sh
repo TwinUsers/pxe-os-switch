@@ -27,10 +27,15 @@ ADMIN_PASSWORD_HASH=$PASSWORD_HASH_BCRYPT
 [ -n "${RELEASE:-}" ] && NETBSD_VERSION=$RELEASE
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
-# Firmware: BIOS/MBR only (pxeboot_ia32 + MBR install script).
+# Arch: i386 or amd64 (both BIOS PXE via pxeboot_ia32.bin, which NetBSD
+# ships in both release trees; amd64 INSTALL kernel/sets from amd64/).
+ARCH=${ARCH:-i386}
+case "$ARCH" in i386|amd64) ;; *) die "ARCH must be i386 or amd64 (got: $ARCH)" ;; esac
+# Firmware: BIOS/MBR only (pxeboot_ia32 + MBR install script). NetBSD
+# UEFI PXE (bootx64.efi) is unverified in this kit, so refuse it.
 case "${FIRMWARE:-auto}" in
     auto|bios) ;;
-    uefi) die "netbsd is BIOS/MBR only; FIRMWARE=uefi not supported" ;;
+    uefi) die "netbsd is BIOS/MBR only (both arches); FIRMWARE=uefi not supported - boot target in BIOS/CSM mode" ;;
     *) die "FIRMWARE must be auto, bios or uefi" ;;
 esac
 
@@ -48,8 +53,8 @@ apt-get update
 apt-get install -y dnsmasq nginx curl ca-certificates
 
 mkdir -p "$TFTP_ROOT" "$HTTP_ROOT/sets" "$HTTP_ROOT/done"
-base="https://cdn.netbsd.org/pub/NetBSD/NetBSD-${NETBSD_VERSION}/i386"
-log "Downloading NetBSD ${NETBSD_VERSION} i386 pxeboot, INSTALL kernel and sets"
+base="https://cdn.netbsd.org/pub/NetBSD/NetBSD-${NETBSD_VERSION}/$ARCH"
+log "Downloading NetBSD ${NETBSD_VERSION} $ARCH pxeboot, INSTALL kernel and sets"
 curl -fL --retry 3 -o "$TFTP_ROOT/pxeboot_ia32.bin" "$base/installation/misc/pxeboot_ia32.bin"
 curl -fL --retry 3 -o "$TFTP_ROOT/netbsd-INSTALL.gz" "$base/binary/kernel/netbsd-INSTALL.gz"
 curl -fL --retry 3 -o "$HTTP_ROOT/sets/SHA512" "$base/binary/sets/SHA512" || true
@@ -85,6 +90,7 @@ render() {
         -e "s|__TIMEZONE__|$(sed_escape "$TIMEZONE")|g" \
         -e "s|__ALLOW_INSTALL__|$(sed_escape "$ALLOW_INSTALL")|g" \
         -e "s|__NETBSD_VERSION__|$(sed_escape "$NETBSD_VERSION")|g" \
+        -e "s|__NETBSD_ARCH__|$(sed_escape "$ARCH")|g" \
         -e "s|__NETBSD_SETS__|$(sed_escape "$NETBSD_SETS")|g" \
         -e "s|__TFTP_ROOT__|$(sed_escape "$TFTP_ROOT")|g" \
         -e "s|__HTTP_ROOT__|$(sed_escape "$HTTP_ROOT")|g" \
@@ -130,7 +136,7 @@ systemctl restart dnsmasq nginx netbsd-pxe-watcher
 
 cat <<EOF
 
-NetBSD PXE server is up. ALLOW_INSTALL=$ALLOW_INSTALL user=$ADMIN_USER (installed system: DHCP IPv4 + IPv6 autoconfig)
+NetBSD $ARCH PXE server is up. ALLOW_INSTALL=$ALLOW_INSTALL user=$ADMIN_USER (installed system: DHCP IPv4 + IPv6 autoconfig)
 Watch progress: journalctl -u dnsmasq -u netbsd-pxe-watcher -f
 
 Blind install sequence on the target (keyboard only):
@@ -139,7 +145,7 @@ Blind install sequence on the target (keyboard only):
   3. Press Enter (language), Enter (keyboard unchanged).
   4. Press e, Enter (Utility menu), then a, Enter (Run /bin/sh).
   5. Type exactly:
-       dhcpcd ex0;ftp http://$PXE_IP:$HTTP_PORT/i.sh;sh i.sh
+       dhcpcd <iface>;ftp http://$PXE_IP:$HTTP_PORT/i.sh;sh i.sh
      and press Enter.
 With ALLOW_INSTALL=0 that only pings the server (probe, disk untouched).
 Set ALLOW_INSTALL=1 in config.env, rerun this script, repeat to install.

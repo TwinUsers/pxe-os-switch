@@ -1,7 +1,9 @@
-# NetBSD PXE autoinstall for target machine (512 MB)
+# NetBSD PXE autoinstall
 
-NetBSD 11.1 i386 instead of Alpine. The target is well within NetBSD/i386
-support (i486 and up), and 512 MB is plenty — no RAM tuning needed.
+NetBSD 11.1, i386 (default) or amd64 (`--arch amd64`). Both boot BIOS PXE
+via pxeboot_ia32.bin (shipped in both release trees) and install MBR +
+native bootblocks. UEFI is refused: NetBSD UEFI PXE via bootx64.efi is
+unverified in this kit - boot amd64 targets in BIOS/CSM mode.
 
 How it works:
 
@@ -15,13 +17,13 @@ How it works:
    `netbsd-INSTALL.gz` over TFTP (vendor class `NetBSD:i386:libsa`).
 3. sysinst starts. Go to a shell: Utility -> Run /bin/sh
    (or blind: Enter, Enter, `e` Enter, `a` Enter), then type
-   `dhcpcd ex0;ftp http://<server>:8080/i.sh;sh i.sh` and Enter.
-   (`ex0` is the 3Com 3C920.)
-4. `i.sh` partitions wd0 (MBR, one NetBSD partition, FFSv2 root + 1 GB
+   `dhcpcd <iface>;ftp http://<server>:8080/i.sh;sh i.sh` and Enter.
+   (`ifconfig -l` in the shell lists interfaces, e.g. ex0, wm0, re0.)
+4. `i.sh` partitions the first disk (sd0/wd0/ld0, auto-detected) (MBR, one NetBSD partition, FFSv2 root + 1 GB
    swap), extracts the sets over HTTP, creates the admin user from
    switch.sh --user/--password (required, no default; bcrypt hash is
    generated at switch time, none baked in), enables sshd/ntpd and
-   dhcpcd on ex0 (DHCP IPv4 + IPv6 autoconfig, DNS from DHCP),
+   dhcpcd (DHCP IPv4 + IPv6 autoconfig, DNS from DHCP),
    installs the NetBSD bootloader,
    pings progress to the server, and reboots.
 
@@ -33,12 +35,10 @@ and exit without touching the disk — use that as the probe. Set it to 1,
 rerun `setup-server.sh`, and repeat the sequence to really install.
 Watch progress with `journalctl -u dnsmasq -u netbsd-pxe-watcher -f`.
 
-BIOS: see `HEADLESS-BIOS.md` (NIC On w/MBA + PXE mode, MBA first in boot
-sequence, or blind F1+F12 with the keyboard plugged in).
 
 After install: SSH to the target's DHCP address (router leases) as the
 --user account with the password you gave switch.sh.
 Root has the same password as that user (NetBSD base has no doas/sudo),
 so `su -` from it works.
 
-Firmware: BIOS only; `--firmware uefi` is refused. Native bootblocks, not GRUB.
+Firmware: BIOS only (both arches); `--firmware uefi` is refused. Native bootblocks, not GRUB.

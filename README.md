@@ -6,7 +6,7 @@ setup. Default is probe mode (installer boots, disk untouched);
 `--install` makes the next PXE boot erase and install.
 
 ```sh
-sudo ./switch.sh netbsd  --user alice [--arch i386]       [--release X] [--install]
+sudo ./switch.sh netbsd  --user alice [--arch i386|amd64]       [--release X] [--install]
 sudo ./switch.sh alpine  --user alice [--arch amd64|i386] [--release X] [--install]
 sudo ./switch.sh debian  --user alice [--arch i386|amd64] [--release X] [--install]
 sudo ./switch.sh ubuntu  --user alice [--arch amd64]      [--release X] [--install]
@@ -19,7 +19,7 @@ baked-in password/hash anywhere in the kit.
 
 | OS | i386 | amd64 | Method |
 |---|---|---|---|
-| NetBSD | 11.1 | — | pxeboot + TFTP kernel, sysinst shell script |
+| NetBSD | 11.1 | 11.1 | pxeboot + TFTP kernel, sysinst shell script |
 | Alpine | 3.18.12 (EOL) | 3.25.1 (latest) | iPXE + answer file, GRUB |
 | Debian | 12 bookworm | 13 trixie | iPXE + preseed |
 | Ubuntu | dropped after 18.04 | 24.04 LTS | iPXE + autoinstall |
@@ -56,7 +56,7 @@ boot the target accordingly. Support:
 
 | OS | bios | uefi | auto |
 |---|---|---|---|
-| NetBSD i386 | yes (only mode) | refused | BIOS |
+| NetBSD i386/amd64 | yes (only mode) | refused | BIOS |
 | Alpine i386 | yes (only mode) | refused | BIOS, grub/dos |
 | Alpine amd64 | grub + dos | grub-efi + gpt | grub + dos (as before) |
 | Debian i386 | grub-pc + msdos | refused | BIOS |
@@ -76,8 +76,9 @@ install on whatever PXE-boots, no MAC needed.
 
 Probe first after every switch, then re-run with `--install`. 
 Per-OS details and caveats: each subfolder's README.md
-(netbsd also has INSTRUCTIONS.md). Only the NetBSD path is proven on the
-hardware; the rest are syntax/render-checked, not hardware-tested.
+(netbsd also has INSTRUCTIONS.md). Only the NetBSD i386 path is proven on
+hardware; NetBSD amd64 uses the same BIOS pxeboot (shipped in the amd64
+release tree) with amd64 kernel/sets, render-checked only; the rest are syntax/render-checked, not hardware-tested.
 
 LAN only: PXE relies on DHCP broadcasts, so server and target must be
 on the same subnet. Do not expose port 8080 beyond the LAN - the

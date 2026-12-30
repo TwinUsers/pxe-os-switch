@@ -22,7 +22,8 @@ tftp-root=__TFTP_ROOT__
 dhcp-vendorclass=set:pxeclient,PXEClient
 dhcp-boot=tag:target,tag:pxeclient,pxeboot_ia32.bin,,__PXE_IP__
 
-# Stage 2: pxeboot (vendor class NetBSD:i386:libsa) -> INSTALL kernel.
+# Stage 2: pxeboot (vendor class NetBSD:i386:libsa, same pxeboot_ia32.bin
+# for i386 and amd64) -> INSTALL kernel for the selected arch.
 dhcp-vendorclass=set:netbsdboot,NetBSD:i386:libsa
 dhcp-boot=tag:target,tag:netbsdboot,tftp:netbsd-INSTALL.gz,,__PXE_IP__
 

@@ -25,3 +25,5 @@ fi
 if [ '__SSH_PASSWORD_AUTH__' = no ]; then
     printf '\nPasswordAuthentication no\nPubkeyAuthentication yes\n' >> /etc/ssh/sshd_config
 fi
+# Install-complete callback (install mode only). __PXE_DONE_LINE__
+ftp -o /dev/null '__PXE_DONE_URL__' >/dev/null 2>&1 || true __PXE_DONE_LINE__

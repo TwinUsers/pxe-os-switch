@@ -260,11 +260,15 @@ secure_served() { # files with password hash: nginx-only read
     for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_USER" "$f" 2>/dev/null || true; chmod 0640 "$f"; done
     chown "root:$NGINX_USER" "$HTTP_ROOT" 2>/dev/null || true; chmod 0750 "$HTTP_ROOT"
 }
+# Install-complete callback URL from switch.sh --install (empty =
+# probe/keep-installing; __PXE_DONE_LINE__ lines are then deleted).
+PXE_DONE_URL=${PXE_DONE_URL:-}
 render() {
     local src=$1 dst=$2 default_item=local
     [ "${AUTO_START_INSTALL:-0}" = 1 ] && default_item=install
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
+        -e "s|__PXE_DONE_URL__|$(sed_escape "$PXE_DONE_URL")|g" \
         -e "s|__PXE_INTERFACE__|$(sed_escape "$PXE_INTERFACE")|g" \
         -e "s|__PXE_SUBNET__|$(sed_escape "$PXE_SUBNET")|g" \
         -e "s|__PXE_NETMASK__|$(sed_escape "$PXE_NETMASK")|g" \
@@ -279,7 +283,8 @@ render() {
         -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
         -e "s|__DEFAULT_ITEM__|$default_item|g" \
-        "$src" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi > "$dst"
+        "$src" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi \
+             | { if [ -n "$PXE_DONE_URL" ]; then sed 's| *__PXE_DONE_LINE__||g'; else sed '/__PXE_DONE_LINE__/d'; fi; } > "$dst"
 }
 
 log "Rendering boot script and service configs"
@@ -521,6 +526,7 @@ cp -a "$script_dir/overlay/." "$stage/"
 sed -i \
     -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
     -e "s|__HTTP_PORT__|$(sed_escape "$HTTP_PORT")|g" \
+    -e "s|__PXE_DONE_URL__|$(sed_escape "${PXE_DONE_URL:-}")|g" \
     "$stage/etc/alpine-autoinstall.conf"
 mkdir -p "$stage/etc/runlevels/default"
 ln -sf /etc/init.d/local "$stage/etc/runlevels/default/local"

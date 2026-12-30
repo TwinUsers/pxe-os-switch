@@ -19,6 +19,8 @@ OSES="netbsd alpine debian ubuntu arch fedora proxmox rocky alma centos openbsd 
 
 echo "== syntax: bash -n switch.sh + setup scripts"
 check "bash -n switch.sh" bash -n switch.sh
+check "bash -n pxe-probe-watcher.sh" bash -n pxe-probe-watcher.sh
+check "bash -n pxe-revert-probe.sh" bash -n pxe-revert-probe.sh
 check "bash -n tests/run.sh" bash -n tests/run.sh
 for os in $OSES; do
     check "bash -n $os/setup-server.sh" bash -n "$os/setup-server.sh"
@@ -38,7 +40,7 @@ done
 
 echo "== shellcheck (warning level; skipped if not installed)"
 if command -v shellcheck >/dev/null; then
-    scripts=(switch.sh tests/run.sh)
+    scripts=(switch.sh pxe-probe-watcher.sh pxe-revert-probe.sh tests/run.sh)
     for os in $OSES; do scripts+=("$os/setup-server.sh"); done
     if shellcheck -S warning "${scripts[@]}"; then
         ok "shellcheck -S warning"
@@ -113,6 +115,12 @@ refuse "rocky --filesystem btrfs" "no btrfs support" \
     env PXE_PASSWORD='x' ./switch.sh rocky --user alice --filesystem btrfs
 refuse "unknown option" "unknown option" \
     env PXE_PASSWORD=testpass ./switch.sh debian --user alice --frobnicate
+# --keep-installing must be a known option: with --user missing it refuses
+# for the user, not as an unknown option (and likewise for the password).
+refuse "--keep-installing known (missing --user)" "--user NAME is required" \
+    env PXE_PASSWORD=testpass ./switch.sh debian --install --keep-installing
+refuse "--keep-installing known (missing password)" "password required" \
+    env -u PXE_PASSWORD ./switch.sh debian --user alice --install --keep-installing
 
 echo "== template placeholder audit + README checks"
 if python3 - <<'PY'
@@ -185,6 +193,163 @@ if [ -z "$macs" ]; then
     ok "no baked MAC addresses (doc example aa:bb:cc:dd:ee:ff allowed)"
 else
     bad "no baked MAC addresses"; echo "$macs"
+fi
+
+echo "== install-complete callback: watcher + revert simulation"
+# Contract: watcher reads PXE_DONE_LOG / PXE_STATUS_LOGS, PXE_TOKEN_FILE
+# and runs PXE_REVERT_SCRIPT on a /pxe-done/<token> log line; the revert
+# reads PXE_STATE_FILE (saved switch parameters), re-runs the OS setup
+# under KIT_DIR in probe mode, removes token/state, and disarms the
+# watcher via PXE_SYSTEMCTL. Everything is faked under $sim: no sudo, no
+# network, no real systemctl, no real setup.
+if [ -f pxe-probe-watcher.sh ] && [ -f pxe-revert-probe.sh ]; then
+    sim=$(mktemp -d)
+    mkdir -p "$sim/etc-pxe-os-switch" "$sim/kit/debian"
+    sim_token=0123456789abcdef0123456789abcdef
+    sim_wrong=ffffffffffffffffffffffffffffffff
+    sim_state="$sim/etc-pxe-os-switch/state"
+    sim_token_file="$sim/etc-pxe-os-switch/token"
+    sim_log="$sim/pxe-done.log"
+    : > "$sim_log"
+    : > "$sim/systemctl.log"
+    # Saved parameters as switch.sh would write them: the setup env, plus
+    # the OS; ALLOW_INSTALL=1 because the install was armed.
+    write_sim_state() {
+        cat > "$sim_state" <<'EOF'
+OS=debian
+PXE_OS=debian
+TARGET_OS=debian
+OS_NAME=debian
+ARCH=amd64
+ALLOW_INSTALL=1
+KEEP_INSTALLING=0
+RELEASE=13
+TARGET_MAC=aa:bb:cc:dd:ee:ff
+HOSTNAME=probehost
+PXE_IP=192.0.2.1
+PXE_INTERFACE=eth0
+GATEWAY_IP=192.0.2.254
+DNS_IP=192.0.2.254
+PXE_PREFIXLEN=24
+PXE_NETMASK=255.255.255.0
+PXE_SUBNET=192.0.2.0/24
+TARGET_DISK=
+ADMIN_USER=alice
+PASSWORD_HASH_SHA512='$6$rounds=5000$fakesalt$fakehashvalue'
+PASSWORD_HASH_BCRYPT='$2b$12$fakebcryptvalue'
+FIRMWARE=auto
+SSH_PUBKEY=
+SSH_PASSWORD_AUTH=yes
+TARGET_IP_STATIC=
+TARGET_PREFIXLEN=
+TARGET_NETMASK=
+EXTRA_PACKAGES=
+TIMEZONE=Europe/London
+KEYMAP=gb
+LOCALE=en_GB.UTF-8
+DOMAIN=lan
+SWAP_SIZE=
+FILESYSTEM=ext4
+EOF
+        printf 'KIT_DIR=%s\n' "$sim/kit" >> "$sim_state"
+        chmod 600 "$sim_state"
+        printf '%s\n' "$sim_token" > "$sim_token_file"
+        chmod 600 "$sim_token_file"
+    }
+    write_sim_state
+    printf '#!/usr/bin/env bash\ntouch %s\n' "'$sim/reverted'" \
+        > "$sim/revert-stub.sh"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %s\n' \
+        "'$sim/systemctl.log'" > "$sim/systemctl-stub.sh"
+    chmod +x "$sim/revert-stub.sh" "$sim/systemctl-stub.sh"
+
+    # Watcher: wrong token is ignored (still running, no revert), the
+    # correct token triggers the revert stub. Both log files point at
+    # the same fake log, and lines are nginx-access-log shaped.
+    PXE_DONE_LOG="$sim_log" PXE_STATUS_LOGS="$sim_log" \
+    PXE_TOKEN_FILE="$sim_token_file" PXE_STATE_FILE="$sim_state" \
+    PXE_REVERT_SCRIPT="$sim/revert-stub.sh" \
+    PXE_SYSTEMCTL="$sim/systemctl-stub.sh" \
+    KIT_DIR="$sim/kit" PXE_KIT_DIR="$sim/kit" \
+        setsid timeout 15 bash ./pxe-probe-watcher.sh \
+        > "$sim/watcher.log" 2>&1 &
+    watcher_pid=$!
+    sleep 1 # let the watcher attach to the log before appending
+    printf '192.0.2.10 - - [30/Dec/2026:22:00:00 +0000] "GET /pxe-done/%s HTTP/1.1" 200 0 "-" "curl"\n' \
+        "$sim_wrong" >> "$sim_log"
+    printf '/pxe-done/%s\n' "$sim_wrong" >> "$sim_log"
+    sleep 1
+    if [ ! -e "$sim/reverted" ] && kill -0 "$watcher_pid" 2>/dev/null; then
+        ok "watcher ignores wrong token (still running, no revert)"
+    else
+        bad "watcher ignores wrong token (still running, no revert)"
+        cat "$sim/watcher.log"
+    fi
+    # Re-append while polling: covers a watcher that attached late.
+    n=0
+    while [ ! -e "$sim/reverted" ] && [ "$n" -lt 50 ]; do
+        printf '192.0.2.10 - - [30/Dec/2026:22:00:01 +0000] "GET /pxe-done/%s HTTP/1.1" 200 0 "-" "curl"\n' \
+            "$sim_token" >> "$sim_log"
+        printf '/pxe-done/%s\n' "$sim_token" >> "$sim_log"
+        sleep 0.2
+        n=$((n+1))
+    done
+    if [ -e "$sim/reverted" ]; then
+        ok "watcher triggers revert on correct token"
+    else
+        bad "watcher triggers revert on correct token"
+        cat "$sim/watcher.log"
+    fi
+    kill -- -"$watcher_pid" 2>/dev/null || kill "$watcher_pid" 2>/dev/null || true
+    wait "$watcher_pid" 2>/dev/null || true
+
+    # Revert: stub setup under KIT_DIR records the env it was run with.
+    cat > "$sim/kit/debian/setup-server.sh" <<EOF
+#!/usr/bin/env bash
+env > "$sim/setup-env"
+printf '%s\n' "\$@" > "$sim/setup-args"
+EOF
+    chmod +x "$sim/kit/debian/setup-server.sh"
+    write_sim_state # fresh token/state, whatever the watcher consumed
+    : > "$sim/systemctl.log"
+    if PXE_STATE_FILE="$sim_state" PXE_TOKEN_FILE="$sim_token_file" \
+       PXE_SYSTEMCTL="$sim/systemctl-stub.sh" \
+       PXE_DONE_LOG="$sim_log" PXE_STATUS_LOGS="$sim_log" \
+       PXE_REVERT_SCRIPT="$sim/revert-stub.sh" \
+       KIT_DIR="$sim/kit" PXE_KIT_DIR="$sim/kit" \
+           timeout 15 bash ./pxe-revert-probe.sh \
+           > "$sim/revert.log" 2>&1; then
+        ok "revert script exits 0"
+    else
+        bad "revert script exits 0"; cat "$sim/revert.log"
+    fi
+    if [ -f "$sim/setup-env" ] && grep -qx 'ALLOW_INSTALL=0' "$sim/setup-env"; then
+        ok "revert re-runs setup in probe mode (ALLOW_INSTALL=0)"
+    else
+        bad "revert re-runs setup in probe mode (ALLOW_INSTALL=0)"
+        cat "$sim/revert.log"
+    fi
+    if [ -f "$sim/setup-env" ] \
+       && grep -qx 'ADMIN_USER=alice' "$sim/setup-env" \
+       && grep -qx 'ARCH=amd64' "$sim/setup-env" \
+       && grep -q '^PASSWORD_HASH_SHA512=.*fakehashvalue' "$sim/setup-env"; then
+        ok "revert passes saved parameters (user/arch/hash) to setup"
+    else
+        bad "revert passes saved parameters (user/arch/hash) to setup"
+    fi
+    if [ ! -e "$sim_token_file" ] && [ ! -e "$sim_state" ]; then
+        ok "revert removes token and state files"
+    else
+        bad "revert removes token and state files"
+    fi
+    if grep -q 'pxe-probe-watcher' "$sim/systemctl.log"; then
+        ok "revert disarms watcher via systemctl"
+    else
+        bad "revert disarms watcher via systemctl"
+    fi
+    rm -rf "$sim"
+else
+    bad "pxe-probe-watcher.sh and pxe-revert-probe.sh present"
 fi
 
 echo

@@ -17,4 +17,11 @@ server {
     location /done/ {
         try_files $uri =404;
     }
+
+    # Install-complete callback: installer GETs /pxe-done/<token>;
+    # pxe-probe-watcher tails this log and reverts PXE to probe.
+    location /pxe-done/ {
+        access_log /var/log/nginx/pxe-done.log;
+        return 204;
+    }
 }

@@ -155,6 +155,7 @@ status installing
 nixos-install --root /mnt --no-root-passwd
 
 status done
+curl -fsS -m 5 -o /dev/null '__PXE_DONE_URL__' || true # install-complete callback __PXE_DONE_LINE__
 umount -R /mnt || true
 echo "NixOS installed on $DISK. Rebooting in 10s; PXE will boot local disk (done marker)."
 sleep 10

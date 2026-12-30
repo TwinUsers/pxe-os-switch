@@ -69,3 +69,9 @@ if [ '__SSH_PASSWORD_AUTH__' = no ]; then
 fi
 %end
 
+# Install-complete callback (install mode only; whole section __PXE_DONE_LINE__
+# deleted otherwise). --nochroot: installer env, network still up. __PXE_DONE_LINE__
+%post --nochroot __PXE_DONE_LINE__
+curl -fsS -m 5 -o /dev/null '__PXE_DONE_URL__' || wget -q -T 5 -O /dev/null '__PXE_DONE_URL__' || true __PXE_DONE_LINE__
+%end __PXE_DONE_LINE__
+

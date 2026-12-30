@@ -330,9 +330,13 @@ sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 # block in answer.toml.in) and __SWAP_ONLY__ (lvm.swapsize, kept only
 # when SWAP_GIB is set: ext4/xfs with an explicit --swap); render
 # keeps/drops them.
+# Install-complete callback URL from switch.sh --install (empty =
+# probe/keep-installing; __PXE_DONE_LINE__ lines are then deleted).
+PXE_DONE_URL=${PXE_DONE_URL:-}
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
+        -e "s|__PXE_DONE_URL__|$(sed_escape "$PXE_DONE_URL")|g" \
         -e "s|__PXE_INTERFACE__|$(sed_escape "$PXE_INTERFACE")|g" \
         -e "s|__PXE_SUBNET__|$(sed_escape "$PXE_SUBNET")|g" \
         -e "s|__PXE_NETMASK__|$(sed_escape "$PXE_NETMASK")|g" \
@@ -368,7 +372,8 @@ render() {
              | if [ -n "$TARGET_IP_STATIC" ]; then sed -e '/__DHCP_ONLY__/d' -e 's|__STATIC_ONLY__||g'; \
                else sed -e '/__STATIC_ONLY__/d' -e 's|__DHCP_ONLY__||g'; fi \
              | if [ -n "$SWAP_GIB" ]; then sed 's|__SWAP_ONLY__||g'; \
-               else sed '/__SWAP_ONLY__/d'; fi > "$2"
+               else sed '/__SWAP_ONLY__/d'; fi \
+             | { if [ -n "$PXE_DONE_URL" ]; then sed 's| *__PXE_DONE_LINE__||g'; else sed '/__PXE_DONE_LINE__/d'; fi; } > "$2"
 }
 
 log "Rendering boot script, answer file and configs"

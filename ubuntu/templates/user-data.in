@@ -50,4 +50,7 @@ autoinstall:
   packages:
     - openssh-server
 __EXTRA_PACKAGES_YAML__ __EXTRA_PACKAGES_LINE__
+  # Install-complete callback (install mode only). __PXE_DONE_LINE__
+  late-commands: __PXE_DONE_LINE__
+    - wget -q -T 5 -O /dev/null '__PXE_DONE_URL__' || true __PXE_DONE_LINE__
   shutdown: reboot

@@ -2,6 +2,7 @@
 # Switch the PXE server between OS installers.
 # Usage: sudo ./switch.sh <os> --user NAME [--password PASS]
 #                          [--arch i386|amd64] [--release X] [--install]
+#                          [--keep-installing]
 #                          [--firmware auto|bios|uefi] [--hostname NAME]
 #                          [--ssh-key FILE] [--ssh-password-auth yes|no]
 #                          [--ip A.B.C.D[/NN]] [--disk NAME]
@@ -10,7 +11,14 @@
 #                          [--filesystem ext4|xfs|btrfs]
 #   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos
 #   default probe mode: installer boots, disk untouched
-#   --install: real install on next PXE boot, ERASES the target disk
+#   --install: real install on next PXE boot, ERASES the target disk.
+#     By default the install is armed: the installer notifies the
+#     server on completion (/pxe-done/<token>) and PXE reverts to
+#     probe automatically, so the target cannot reinstall itself.
+#   --keep-installing: with --install, stay serving the installer
+#     after completion (no callback, no auto-revert); switch back
+#     to probe yourself. Probe/keep-installing switches disarm any
+#     previously armed install.
 #   Installed systems use DHCP IPv4 + IPv6 autoconfig by default;
 #   --ip A.B.C.D[/NN] gives a static IPv4 (default /24, gateway/DNS =
 #   detected gateway or --gateway). IPv6 stays autoconf either way.
@@ -34,7 +42,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 os=${1:-}; shift || true
-arch=i386; arch_set=0; install=0; release=; mac=; server_ip=; iface=; gateway=; hostname=
+arch=i386; arch_set=0; install=0; keep_installing=0; release=; mac=; server_ip=; iface=; gateway=; hostname=
 firmware=auto; static_ip=; target_disk=
 extra_packages=; opt_timezone=; opt_keymap=; opt_locale=; opt_domain=; opt_swap=; opt_filesystem=
 admin_user=; password=${PXE_PASSWORD:-}; ssh_key_file=; ssh_pubkey=; ssh_password_auth=yes
@@ -63,11 +71,12 @@ while [ $# -gt 0 ]; do
     --swap) opt_swap=${2:?--swap needs a size like 512M or 2G, or none}; shift 2;;
     --filesystem) opt_filesystem=${2:?--filesystem needs ext4, xfs or btrfs}; shift 2;;
     --install) install=1; shift;;
+    --keep-installing) keep_installing=1; shift;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
 case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install]" >&2; exit 1;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install] [--keep-installing]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -300,20 +309,41 @@ $(python3 -c "import ipaddress,sys; n=ipaddress.IPv4Network(sys.argv[1],strict=F
 EOF
 echo "PXE server: $server_ip/$pxe_prefixlen on $iface (gateway $gateway, subnet $pxe_subnet)"
 
+# Install-complete callback: --install arms it unless
+# --keep-installing; probe never does. The installer GETs
+# PXE_DONE_URL when done, pxe-probe-watcher sees it in the nginx
+# log and pxe-revert-probe.sh re-runs this OS setup as probe.
+# OpenBSD serves HTTP on port 80, everything else on 8080.
+kit_dir=$(pwd)
+armed=0; done_token=; pxe_done_url=
+if [ $install = 1 ] && [ $keep_installing = 0 ]; then
+  armed=1
+  done_token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  [ ${#done_token} -eq 32 ] || { echo "could not generate callback token" >&2; exit 1; }
+  done_port=8080; [ "$os" = openbsd ] && done_port=80
+  pxe_done_url="http://$server_ip:$done_port/pxe-done/$done_token"
+fi
+
 # Snapshot current PXE service configs so a failed setup restores the
 # previous working state instead of leaving no PXE at all.
 snap=$(mktemp -d /tmp/pxe-switch-snap.XXXXXX)
-for f in /etc/dnsmasq.d/*-pxe.conf /etc/nginx/sites-enabled/*-pxe /etc/nginx/conf.d/*-pxe.conf; do
+for f in /etc/dnsmasq.d/*-pxe.conf /etc/nginx/sites-enabled/*-pxe /etc/nginx/conf.d/*-pxe.conf \
+         /etc/pxe-os-switch/state /etc/pxe-os-switch/done-token \
+         /etc/systemd/system/pxe-probe-watcher.service; do
   [ -e "$f" ] || [ -L "$f" ] || continue
   mkdir -p "$snap$(dirname "$f")"
   cp -a "$f" "$snap$f"
 done
+probe_watcher_enabled=0
+systemctl is-enabled pxe-probe-watcher >/dev/null 2>&1 && probe_watcher_enabled=1 || true
 for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos; do
   systemctl is-enabled "${other}-pxe-watcher" >/dev/null 2>&1 && echo "$other" >> "$snap/watchers-enabled" || true
 done
 restore_snapshot() {
   echo "==> Setup failed; restoring previous PXE configs" >&2
-  for f in /etc/dnsmasq.d/*-pxe.conf /etc/nginx/sites-enabled/*-pxe /etc/nginx/conf.d/*-pxe.conf; do
+  for f in /etc/dnsmasq.d/*-pxe.conf /etc/nginx/sites-enabled/*-pxe /etc/nginx/conf.d/*-pxe.conf \
+           /etc/pxe-os-switch/state /etc/pxe-os-switch/done-token \
+           /etc/systemd/system/pxe-probe-watcher.service; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     rm -f "$f"
   done
@@ -325,6 +355,12 @@ restore_snapshot() {
       systemctl disable --now "${other}-pxe-watcher" >/dev/null 2>&1 || true
     fi
   done
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [ "$probe_watcher_enabled" = 1 ]; then
+    systemctl enable --now pxe-probe-watcher >/dev/null 2>&1 || true
+  else
+    systemctl disable --now pxe-probe-watcher >/dev/null 2>&1 || true
+  fi
   systemctl restart dnsmasq >/dev/null 2>&1 || true
   systemctl restart nginx >/dev/null 2>&1 || true
   rm -rf "$snap"
@@ -347,12 +383,80 @@ if ! ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME
   PXE_PREFIXLEN=$pxe_prefixlen PXE_NETMASK=$pxe_netmask PXE_SUBNET=$pxe_subnet TARGET_DISK=$target_disk \
   ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 FIRMWARE=$firmware \
   PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth TARGET_IP_STATIC=$target_ip_static TARGET_PREFIXLEN=$target_prefixlen TARGET_NETMASK=$target_netmask \
-  EXTRA_PACKAGES=$extra_packages TIMEZONE=$opt_timezone KEYMAP=$opt_keymap LOCALE=$opt_locale DOMAIN=$opt_domain SWAP_SIZE=$swap_size FILESYSTEM=$opt_filesystem "./$os/setup-server.sh"; then
+  EXTRA_PACKAGES=$extra_packages TIMEZONE=$opt_timezone KEYMAP=$opt_keymap LOCALE=$opt_locale DOMAIN=$opt_domain SWAP_SIZE=$swap_size FILESYSTEM=$opt_filesystem PXE_DONE_URL="$pxe_done_url" "./$os/setup-server.sh"; then
   restore_snapshot
   echo "switch to $os failed; previous PXE state restored" >&2
   exit 1
 fi
 rm -rf "$snap"
+# Arm or disarm the install-complete callback now setup succeeded.
+# (On setup failure restore_snapshot put the previous state back.)
+if [ $armed = 1 ]; then
+  # State holds the password hashes: dir 0700, files 0600,
+  # shell-quoted so pxe-revert-probe.sh can source it safely.
+  mkdir -p /etc/pxe-os-switch
+  chmod 700 /etc/pxe-os-switch
+  ( umask 077
+    {
+      printf 'OS=%q\n' "$os"
+      printf 'ARCH=%q\n' "$arch"
+      printf 'RELEASE=%q\n' "$release"
+      printf 'ADMIN_USER=%q\n' "$admin_user"
+      printf 'HOSTNAME=%q\n' "$hostname"
+      printf 'TARGET_MAC=%q\n' "$mac"
+      printf 'TARGET_IP_STATIC=%q\n' "$target_ip_static"
+      printf 'TARGET_PREFIXLEN=%q\n' "$target_prefixlen"
+      printf 'TARGET_NETMASK=%q\n' "$target_netmask"
+      printf 'FIRMWARE=%q\n' "$firmware"
+      printf 'TARGET_DISK=%q\n' "$target_disk"
+      printf 'EXTRA_PACKAGES=%q\n' "$extra_packages"
+      printf 'TIMEZONE=%q\n' "$opt_timezone"
+      printf 'KEYMAP=%q\n' "$opt_keymap"
+      printf 'LOCALE=%q\n' "$opt_locale"
+      printf 'DOMAIN=%q\n' "$opt_domain"
+      printf 'SWAP_SIZE=%q\n' "$swap_size"
+      printf 'FILESYSTEM=%q\n' "$opt_filesystem"
+      printf 'SSH_PUBKEY=%q\n' "$ssh_pubkey"
+      printf 'SSH_PASSWORD_AUTH=%q\n' "$ssh_password_auth"
+      printf 'PXE_IP=%q\n' "$server_ip"
+      printf 'PXE_INTERFACE=%q\n' "$iface"
+      printf 'GATEWAY_IP=%q\n' "$gateway"
+      printf 'PXE_PREFIXLEN=%q\n' "$pxe_prefixlen"
+      printf 'PXE_NETMASK=%q\n' "$pxe_netmask"
+      printf 'PXE_SUBNET=%q\n' "$pxe_subnet"
+      printf 'PASSWORD_HASH_SHA512=%q\n' "$hash_sha512"
+      printf 'PASSWORD_HASH_BCRYPT=%q\n' "$hash_bcrypt"
+      printf 'KIT_DIR=%q\n' "$kit_dir"
+    } > /etc/pxe-os-switch/state.tmp
+    printf '%s\n' "$done_token" > /etc/pxe-os-switch/done-token.tmp
+    mv /etc/pxe-os-switch/state.tmp /etc/pxe-os-switch/state
+    mv /etc/pxe-os-switch/done-token.tmp /etc/pxe-os-switch/done-token )
+  chmod 600 /etc/pxe-os-switch/state /etc/pxe-os-switch/done-token
+  chmod +x "$kit_dir/pxe-probe-watcher.sh" "$kit_dir/pxe-revert-probe.sh"
+  cat > /etc/systemd/system/pxe-probe-watcher.service <<UNIT
+[Unit]
+Description=PXE install-complete watcher (reverts PXE to probe)
+After=nginx.service
+
+[Service]
+ExecStart=$kit_dir/pxe-probe-watcher.sh
+Restart=on-failure
+RestartSec=5
+# The revert script runs as a child and disables this unit at the
+# end; kill only the watcher, and do not wait long for it.
+KillMode=process
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable --now pxe-probe-watcher >/dev/null
+else
+  # Probe or --keep-installing: disarm any previously armed install.
+  systemctl disable --now pxe-probe-watcher >/dev/null 2>&1 || true
+  rm -f /etc/pxe-os-switch/done-token /etc/pxe-os-switch/state
+fi
 # Prune timestamped config backups: keep newest 3 per file.
 for pat in '/etc/dnsmasq.d/*.bak.*' '/etc/nginx/sites-available/*.bak.*' '/etc/nginx/conf.d/*.bak.*'; do
   # shellcheck disable=SC2086
@@ -360,8 +464,10 @@ for pat in '/etc/dnsmasq.d/*.bak.*' '/etc/nginx/sites-available/*.bak.*' '/etc/n
 done
 echo
 echo "PXE server now serves: $os/$arch release $release, user=$admin_user${target_ip_static:+, static IP $target_ip_static/$target_prefixlen}${ssh_pubkey:+, ssh key installed} (probe=$([ $install = 1 ] && echo no || echo yes))"
-if [ $install = 1 ]; then
-  echo "Install armed: PXE stays serving after install; switch back to probe (or another OS) when done."
+if [ $armed = 1 ]; then
+  echo "Install armed: on completion installer notifies server and PXE reverts to probe (--keep-installing to stay armed)"
+elif [ $install = 1 ]; then
+  echo "Install armed (--keep-installing): PXE stays serving the installer after install; switch back to probe (or another OS) when done."
 fi
 case "$os" in
   netbsd) echo "Target: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd <iface>; ftp http://$server_ip:8080/i.sh; sh i.sh";;

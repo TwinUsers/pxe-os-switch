@@ -183,6 +183,7 @@ installboot -m __NETBSD_ARCH__ -o timeout=3 /dev/r${DISK}a /mnt/usr/mdec/bootxx_
 sync
 umount /mnt
 status done
+ftp -o /dev/null '__PXE_DONE_URL__' >/dev/null 2>&1 || true # install-complete callback __PXE_DONE_LINE__
 echo "Install complete. Rebooting in 10 seconds; boot from hard disk next."
 sleep 10
 reboot

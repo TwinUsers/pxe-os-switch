@@ -239,9 +239,13 @@ if [ "$ALLOW_INSTALL" = 1 ]; then bootfile=auto_install; else bootfile=pxeboot; 
 site_stage=$(mktemp -d); trap 'rm -rf "$site_stage"' EXIT
 
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+# Install-complete callback URL from switch.sh --install (empty =
+# probe/keep-installing; __PXE_DONE_LINE__ lines are then deleted).
+PXE_DONE_URL=${PXE_DONE_URL:-}
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
+        -e "s|__PXE_DONE_URL__|$(sed_escape "$PXE_DONE_URL")|g" \
         -e "s|__PXE_INTERFACE__|$(sed_escape "$PXE_INTERFACE")|g" \
         -e "s|__PXE_SUBNET__|$(sed_escape "$PXE_SUBNET")|g" \
         -e "s|__PXE_NETMASK__|$(sed_escape "$PXE_NETMASK")|g" \
@@ -274,7 +278,8 @@ render() {
         -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
         "$1" | { if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi; } \
              | { if [ -n "$TARGET_IP_STATIC" ]; then sed 's| *__STATIC_LINE__||g'; else sed '/__STATIC_LINE__/d'; fi; } \
-             | { if [ -n "$SWAP_SIZE_ENV" ]; then sed 's| *__SWAP_LINE__||g'; else sed '/__SWAP_LINE__/d'; fi; } > "$2"
+             | { if [ -n "$SWAP_SIZE_ENV" ]; then sed 's| *__SWAP_LINE__||g'; else sed '/__SWAP_LINE__/d'; fi; } \
+             | { if [ -n "$PXE_DONE_URL" ]; then sed 's| *__PXE_DONE_LINE__||g'; else sed '/__PXE_DONE_LINE__/d'; fi; } > "$2"
 }
 render "$script_dir/templates/install.site.in" "$site_stage/install.site"
 chmod 0755 "$site_stage/install.site"

@@ -254,9 +254,13 @@ fi
 
 
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+# Install-complete callback URL from switch.sh --install (empty =
+# probe/keep-installing; __PXE_DONE_LINE__ lines are then deleted).
+PXE_DONE_URL=${PXE_DONE_URL:-}
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
+        -e "s|__PXE_DONE_URL__|$(sed_escape "$PXE_DONE_URL")|g" \
         -e "s|__PXE_INTERFACE__|$(sed_escape "$PXE_INTERFACE")|g" \
         -e "s|__PXE_SUBNET__|$(sed_escape "$PXE_SUBNET")|g" \
         -e "s|__PXE_NETMASK__|$(sed_escape "$PXE_NETMASK")|g" \
@@ -288,7 +292,8 @@ render() {
         "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi \
              | if [ -n "$TARGET_DISK" ]; then sed -e 's| *__DISK_LINE__||g' -e '/__NO_DISK_LINE__/d'; else sed -e '/__DISK_LINE__/d' -e 's| *__NO_DISK_LINE__||g'; fi \
              | if [ -n "$EXTRA_PACKAGES" ]; then sed 's| *__EXTRA_PACKAGES_LINE__||g'; else sed '/__EXTRA_PACKAGES_LINE__/d'; fi \
-             | if [ -n "$SWAP_BYTES" ]; then sed 's| *__SWAPFILE_LINE__||g'; else sed '/__SWAPFILE_LINE__/d'; fi > "$2"
+             | if [ -n "$SWAP_BYTES" ]; then sed 's| *__SWAPFILE_LINE__||g'; else sed '/__SWAPFILE_LINE__/d'; fi \
+             | { if [ -n "$PXE_DONE_URL" ]; then sed 's| *__PXE_DONE_LINE__||g'; else sed '/__PXE_DONE_LINE__/d'; fi; } > "$2"
 }
 
 log "Rendering boot script, kickstart and configs"

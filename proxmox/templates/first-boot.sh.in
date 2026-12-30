@@ -65,4 +65,5 @@ if [ -n "$btrfs_swap_mib" ] && [ ! -e /swapfile ]; then
         echo "WARNING: btrfs mkswapfile failed; no swap created" >&2
     fi
 fi
+wget -q -T 5 -O /dev/null '__PXE_DONE_URL__' || true # install-complete callback __PXE_DONE_LINE__
 exit 0

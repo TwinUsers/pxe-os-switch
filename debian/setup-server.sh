@@ -238,9 +238,13 @@ secure_served() { # files with password hash: nginx-only read
     for f in "$@"; do [ -e "$f" ] || continue; chown "root:$NGINX_USER" "$f" 2>/dev/null || true; chmod 0640 "$f"; done
     chown "root:$NGINX_USER" "$HTTP_ROOT" 2>/dev/null || true; chmod 0750 "$HTTP_ROOT"
 }
+# Install-complete callback URL from switch.sh --install (empty =
+# probe/keep-installing; __PXE_DONE_LINE__ lines are then deleted).
+PXE_DONE_URL=${PXE_DONE_URL:-}
 render() {
     sed \
         -e "s|__PXE_IP__|$(sed_escape "$PXE_IP")|g" \
+        -e "s|__PXE_DONE_URL__|$(sed_escape "$PXE_DONE_URL")|g" \
         -e "s|__PXE_INTERFACE__|$(sed_escape "$PXE_INTERFACE")|g" \
         -e "s|__PXE_SUBNET__|$(sed_escape "$PXE_SUBNET")|g" \
         -e "s|__PXE_NETMASK__|$(sed_escape "$PXE_NETMASK")|g" \
@@ -278,7 +282,8 @@ render() {
              | { if [ -n "$SWAP_RECIPE_MB" ]; then sed 's| *__SWAP_PART_LINE__||g'; else sed '/__SWAP_PART_LINE__/d'; fi; } \
              | { if [ "$SWAP_SIZE" = none ]; then sed 's| *__NOSWAP_LINE__||g'; else sed '/__NOSWAP_LINE__/d'; fi; } \
              | { if [ "$EFF_FIRMWARE" != bios ]; then sed 's| *__ESP_LINE__||g'; else sed '/__ESP_LINE__/d'; fi; } \
-             | { if [ "$EFF_FIRMWARE" != uefi ]; then sed 's| *__BIOSGRUB_LINE__||g'; else sed '/__BIOSGRUB_LINE__/d'; fi; } > "$2"
+             | { if [ "$EFF_FIRMWARE" != uefi ]; then sed 's| *__BIOSGRUB_LINE__||g'; else sed '/__BIOSGRUB_LINE__/d'; fi; } \
+             | { if [ -n "$PXE_DONE_URL" ]; then sed 's| *__PXE_DONE_LINE__||g'; else sed '/__PXE_DONE_LINE__/d'; fi; } > "$2"
 }
 
 log "Rendering boot script, preseeds and configs"

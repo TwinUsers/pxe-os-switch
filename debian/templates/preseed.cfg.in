@@ -100,6 +100,8 @@ d-i finish-install/reboot_in_progress note
 # Guarantee networking at boot (static --ip): rewrite interfaces with the __STATIC_LINE__
 # static stanza (address/netmask/gateway) + inet6 auto for netcfg's iface, __STATIC_LINE__
 # and write resolv.conf (no DHCPv4 DNS). __STATIC_LINE__
+# Install-complete callback at the end of late_command below __PXE_DONE_LINE__
+# (install mode only; line deleted otherwise). __PXE_DONE_LINE__
 d-i preseed/late_command string \
   iface=$(awk '/^iface .* inet dhcp/ {print $2; exit}' /target/etc/network/interfaces); \ __DHCP_LINE__
   if [ -n "$iface" ]; then \ __DHCP_LINE__
@@ -125,4 +127,5 @@ d-i preseed/late_command string \
     mkdir -p /target/etc/ssh/sshd_config.d; \
     printf 'PasswordAuthentication no\nPubkeyAuthentication yes\n' > /target/etc/ssh/sshd_config.d/10-pxe-ssh.conf; \
   fi; \
+  wget -q -T 5 -O /dev/null '__PXE_DONE_URL__' || true; \ __PXE_DONE_LINE__
   true

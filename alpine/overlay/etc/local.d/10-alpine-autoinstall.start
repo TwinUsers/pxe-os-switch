@@ -170,6 +170,8 @@ fi
 sync
 log "Install complete. Rebooting in 10 seconds."
 status done
+# Install-complete callback (armed only in install mode).
+[ -n "${PXE_DONE_URL:-}" ] && wget -T 5 -qO /dev/null "$PXE_DONE_URL" 2>/dev/null || true
 # Give the PXE server watcher time to create the done marker, so the next
 # PXE boot goes to the local disk instead of reinstalling.
 sleep 10

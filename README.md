@@ -19,6 +19,12 @@ or server IP. You supply the admin user and password on every run.
   Fedora, Proxmox VE, Rocky, AlmaLinux, CentOS Stream, OpenBSD, NixOS
 - **Probe / install modes** — probe boots the installer with the disk
   untouched; `--install` makes the next PXE boot erase and install
+- **Auto-revert to probe** — by default `--install` arms a completion
+  callback: when the installer finishes it phones home, and the server
+  switches itself back to probe (same OS and parameters, disk
+  untouched on the next PXE boot) so a PXE-first target does not
+  reinstall itself. `--keep-installing` opts out for multi-machine
+  installs
 - **Minimal + SSH** — base/core packages only, no desktop, openssh
   enabled at boot with password login (key optional, key-only possible)
 - **Networking guaranteed** — interface up at boot, DHCPv4 + IPv6
@@ -131,10 +137,13 @@ default user and no baked-in password or hash. Prefer the
 `PXE_PASSWORD` environment variable over `--password`, which lands in
 your shell history and the process list.
 
-After installing, switch back to probe (re-run without `--install`)
-so a PXE-first target does not reinstall itself. Alpine/Arch/NixOS
-also keep a done-marker per MAC that boots the local disk instead;
-delete it to reinstall.
+When the install completes, the installer phones home and the server
+reverts to probe automatically (see How it works), so a PXE-first
+target does not reinstall itself; PXE stays up, serving the probe
+installer. Pass `--keep-installing` with `--install` to stay armed
+instead, e.g. to install several machines one after another.
+Alpine/Arch/NixOS also keep a done-marker per MAC that boots the
+local disk instead; delete it to reinstall.
 
 ## Setup variables
 
@@ -147,7 +156,8 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 | `--user NAME` | username | — (required) | Admin user created on the installed system (sudo/doas via wheel) |
 | `--password PASS` | password | — (required*) | That user's password. Prefer `PXE_PASSWORD` env (below) |
 | `PXE_PASSWORD` (env) | password | — (required*) | Same as `--password`, kept out of shell history: `sudo PXE_PASSWORD='...' ./switch.sh ...` |
-| `--install` | flag | off (probe) | Off: installer boots, disk untouched. On: next PXE boot erases disk and installs unattended |
+| `--install` | flag | off (probe) | Off: installer boots, disk untouched. On: next PXE boot erases disk and installs unattended, then auto-reverts to probe on completion (unless `--keep-installing`) |
+| `--keep-installing` | flag | off | With `--install`: do not arm the completion callback; PXE stays armed for install after the first machine finishes (multi-machine installs). Switch back to probe manually when done |
 | `--arch` | `i386` \| `amd64` | per OS (see matrix) | Target CPU architecture; unsupported combos refuse |
 | `--release X` | version | latest/current per OS | OS release to install (e.g. debian `12`, fedora `45`, nixos `26.11`, arch `latest`) |
 | `--firmware` | `auto` \| `bios` \| `uefi` | `auto` | Boot firmware / GRUB mode; partition scheme follows (UEFI=GPT+ESP, BIOS=MBR). NetBSD/OpenBSD/i386: BIOS only. Ubuntu: auto only |
@@ -255,8 +265,10 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh arch --user alice --ip 192.168.1.50/24 
 ```
 
 After installing, find the target in your router's DHCP leases and
-`ssh alice@<target-ip>`. PXE stays serving until you switch back to
-probe, so do that once the install is done.
+`ssh alice@<target-ip>`. By default the server reverts to probe by
+itself once the installer reports completion, with PXE staying up
+serving the probe installer; with `--keep-installing` it stays armed
+until you switch back to probe manually.
 
 ## How it works
 
@@ -278,9 +290,23 @@ probe, so do that once the install is done.
 4. In probe mode the answers tell the installer to stop short of
    touching the disk. With `--install`, the same boot partitions,
    installs, and reboots into the new system.
-5. PXE keeps serving after the install. Switch back to probe
-   (re-run without `--install`) once done, or a PXE-first target
-   reinstalls itself (Alpine/Arch/NixOS done-markers excepted).
+5. By default `--install` also arms a completion callback: at the end
+   of the install the installer requests
+   `http://<server>:8080/pxe-done/<token>` (OpenBSD: port 80), where
+   `<token>` is a one-off token generated at switch time.
+   `pxe-probe-watcher` sees the request in the HTTP log and re-runs
+   the same OS setup in probe mode with the parameters saved at
+   switch time (state file `/etc/pxe-os-switch/state`, mode `0600`,
+   holding the password hash, never the plaintext; probe mode redacts
+   the hash in the served configs), then disarms itself. PXE stays
+   up, now serving the probe installer — the next PXE boot leaves the
+   disk untouched. Proxmox is the exception in timing: it phones
+   home on first boot of the installed system, not from the
+   installer. `--keep-installing` opts out of all of this: no
+   callback is armed and PXE stays armed for the next machine. If
+   the callback never arrives (installer died, network dropped),
+   PXE likewise stays armed — switch back to probe manually
+   (re-run without `--install`) once you have checked the target.
 
 `--firmware bios|uefi` forces the mode: it restricts the PXE chainload
 to that firmware and picks the matching GRUB and partition scheme.
@@ -358,6 +384,15 @@ by the distro's shim.
 - **Probe before install.** `--install` arms an unattended disk erase
   for whatever PXE-boots next (any machine, for the proxyDHCP OSes).
   Arm it only when the intended target is about to boot.
+- **Completion token.** The auto-revert token travels in the served
+  install config and the callback URL, both plain HTTP on the LAN.
+  Anyone on the LAN who learns it can request the callback URL early
+  and revert the server to probe before the install finishes — a
+  denial of service only: it cannot arm an install, change the
+  parameters, or touch any disk. The saved state used for the revert
+  is `/etc/pxe-os-switch/state` (mode `0600`) and holds the password
+  hash, not the plaintext; the probe configs it renders redact the
+  hash again.
 
 ## Per-OS notes
 
@@ -384,8 +419,11 @@ by the distro's shim.
   writes its DHCP lease out as static management config on `vmbr0`
   instead of running DHCP, so reserve the address on your router.
   Static `--ip` mode is IPv4-only on the host. ISO prep needs amd64
-  (see Requirements). Keep PXE after the disk in the boot order, or
-  switch back to probe before the installed system first boots.
+  (see Requirements). Its completion callback fires on first boot of
+  the installed system rather than from the installer, so keep PXE
+  after the disk in the boot order until that first boot has
+  happened, or the target PXE-boots the still-armed installer again
+  (with `--keep-installing`, switch back to probe manually as usual).
 - **NixOS** — there is no official netboot tarball, so the kit uses
   the nix-community netboot images (the same ones netboot.xyz uses).
   The live environment has no auto-run hook: after PXE boot, run the
@@ -420,11 +458,21 @@ for the install; the installed system's shim handles Secure Boot
 afterwards where the distro ships one.
 
 **Machine reinstalls itself.** `--install` is still armed and the
-target is PXE-first. Re-run the switch without `--install` (probe),
-or remove PXE from the boot order.
+target is PXE-first — the completion callback never arrived, or you
+used `--keep-installing`. Re-run the switch without `--install`
+(probe) to revert manually, or remove PXE from the boot order.
 Alpine/Arch/NixOS done-markers already boot the local disk for known
 MACs; delete `/srv/<os>-pxe/www/done/<mac>` on the server to
 reinstall those.
+
+**Install finished but PXE did not revert to probe.** The callback
+failed or never fired, so the server is still armed. Check the
+watcher on the server with `journalctl -u pxe-probe-watcher`, confirm
+the target actually completed and could reach the server's HTTP port
+(8080; 80 for OpenBSD) at the end of the install, and revert manually
+by re-running the switch without `--install` (same OS and options).
+For Proxmox, remember the callback fires on first boot of the
+installed system, not at the end of the installer.
 
 **Wrong server IP/interface detected.** Multi-homed servers and VPN
 default routes can fool auto-detection. Check the line the switch
@@ -451,7 +499,11 @@ No sudo, no network, and no setup is run for real. The tests check
 shell syntax (`bash -n` / `sh -n` on scripts and templates), ShellCheck
 at warning level when installed, `switch.sh` refusal cases (unknown OS,
 missing `--user`/password, bad hostname/`--ip`, key-only SSH without a
-key, unsupported arch/firmware combos, NetBSD/OpenBSD without `--mac`),
+key, unsupported arch/firmware combos, NetBSD/OpenBSD without `--mac`,
+`--keep-installing` accepted), a simulated completion callback
+(wrong token ignored, correct token triggers the revert; the revert
+re-runs the setup in probe mode with the saved parameters and removes
+the token/state),
 that every template placeholder is substituted by its setup script,
 that README examples/options match `switch.sh`, and that no personal
 or machine-specific values are baked into the kit.
@@ -465,6 +517,8 @@ tarball of the kit as a build artifact.
 ```text
 pxe-os-switch/
 ├── switch.sh            # entry point: validate, hash, disable others, dispatch
+├── pxe-probe-watcher.sh # watches for the install-complete callback
+├── pxe-revert-probe.sh  # re-runs the armed OS setup in probe mode, disarms
 ├── README.md            # this file
 ├── tests/run.sh         # local + CI tests (no sudo, no network)
 ├── .github/workflows/   # GitHub Actions: run tests, upload tarball

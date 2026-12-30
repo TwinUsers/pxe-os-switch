@@ -174,6 +174,17 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 
 \* Password is required one way or the other: `--password` or `PXE_PASSWORD`.
 
+## UEFI VMs
+
+UEFI targets never get pxelinux.0 (BIOS-only). dnsmasq matches the
+client architecture and serves `ipxe.efi` (x86_64 EFI) for UEFI PXE,
+`undionly.kpxe` for BIOS PXE; iPXE then loads the installer kernel over
+HTTP. The installed system gets GRUB EFI (with the distro's
+shimx64.efi where it ships one). Note the served `ipxe.efi` is unsigned,
+so disable Secure Boot in the VM firmware (or supply a signed
+iPXE/shim build) - installed-system Secure Boot is separate and handled
+by the distro's shim.
+
 ## Examples
 
 Password SSH login is on by default; `--ssh-key FILE` is optional

@@ -109,6 +109,10 @@ target in the mode you want and leave `--firmware auto`.
 Server IP/interface auto-detect from the default route; override with
 `--server-ip A.B.C.D --interface eth0` (gateway likewise `--gateway`).
 
+`--hostname NAME` sets the installed hostname on every OS (DNS label:
+lowercase/digits/hyphens, max 63). Default is the OS name, except NetBSD
+where the default is none (DHCP provides it). Proxmox gets `<name>.lan`.
+
 NetBSD and OpenBSD need the target's MAC (their dnsmasq serves DHCP
 only to that machine): `--mac aa:bb:cc:dd:ee:ff`. The other OSes use proxyDHCP and
 install on whatever PXE-boots, no MAC needed.

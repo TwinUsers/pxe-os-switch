@@ -19,7 +19,7 @@ sudo ../switch.sh debian --user alice --arch i386 --install   # erases /dev/sda
 - `ALLOW_INSTALL=1`: `auto=true priority=critical`, full unattended
   install, whole-disk guided partitioning on `/dev/sda`, GRUB to /dev/sda.
 
-Installed system: hostname `debian`, the --user admin account (sudo,
+Installed system: hostname `debian` (or `--hostname NAME`), the --user admin account (sudo,
 root login disabled), Europe/London, gb keymap, DHCP IPv4 + IPv6
 autoconfig (no static IP), openssh-server. SSH to the DHCP address from
 your router's leases. User/password via switch.sh `--user`/`--password`

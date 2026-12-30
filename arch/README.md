@@ -30,7 +30,7 @@ sudo ../switch.sh arch --user alice --release 2026.12.01    # pinned ISO
   the watcher; on `done` the MAC is marked and later PXE boots go to the
   local disk. Delete `/srv/arch-pxe/www/done/<mac>` to reinstall.
 
-Installed system: hostname `arch`, the --user admin account (wheel +
+Installed system: hostname `arch` (or `--hostname NAME`), the --user admin account (wheel +
 sudo; **root password is the same as the user's**), Europe/London,
 en_GB locale, uk keymap, DHCP IPv4 + IPv6 autoconfig via dhcpcd (no
 static IP), sshd on. SSH to the DHCP address from your router's leases.

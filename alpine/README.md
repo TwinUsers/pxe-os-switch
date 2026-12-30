@@ -15,7 +15,7 @@ How it works:
    to disk (`sys` mode), creates the admin user with your SSH key, enables
    OpenSSH, then reboots.
 
-Defaults in the answer file: hostname `alpine`, UK keymap, Europe/London,
+Defaults in the answer file: hostname `alpine` (or `--hostname NAME`), UK keymap, Europe/London,
 DHCP IPv4 + IPv6 autoconfig on eth0 (no static IP), main+community
 repos, chrony, admin user/password from switch.sh `--user`/`--password`
 (both required, no default user or baked-in hash),
@@ -108,7 +108,7 @@ headless, these must already be set (borrow a keyboard/monitor once if not):
 - **Report Keyboard Errors = Do Not Report**, or it halts at
   "keyboard failure, strike F1" with nobody to strike it.
 
-After install, find the machine by its DHCP lease (hostname `alpine`) and
+After install, find the machine by its DHCP lease (hostname `alpine` (or `--hostname NAME`)) and
 SSH in with the key from the answer file.
 
 Firmware: `--firmware bios|uefi` via switch.sh (amd64 only for uefi) sets

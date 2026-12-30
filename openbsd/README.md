@@ -22,7 +22,7 @@ How it works:
    local site set) over HTTP from this server, verified against
    SHA256.sig by the installer. Probe mode serves no install.conf,
    so you get the interactive installer, disk untouched.
-4. Installed system: hostname `openbsd`, DHCP IPv4 + IPv6 autoconf,
+4. Installed system: hostname `openbsd` (or `--hostname NAME`), DHCP IPv4 + IPv6 autoconf,
    sshd on, root ssh login off, admin user (from switch.sh --user,
    required) in wheel with your password (bcrypt hash generated at
    switch time; root gets the same password for console), doas

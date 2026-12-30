@@ -6,11 +6,13 @@ set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck disable=SC1091
-PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}
+PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
 . "$script_dir/config.env"
 # Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
+# --hostname (env) wins over config.env default.
+HOSTNAME=${HOSTNAME_ENV:-alpine}
 PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}
@@ -175,6 +177,8 @@ sed -i "s|alpine/v[0-9.]*/|alpine/$ALPINE_BRANCH/|g" "$HTTP_ROOT"/answers/*.answ
 # AUTO_INTERFACE stays 0: the block below names eth0 explicitly.
 for ans in "$HTTP_ROOT"/answers/*.answers; do
     ADMIN_USER=$ADMIN_USER \
+    HOSTNAME=$HOSTNAME \
+    BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL \
     PASSWORD_HASH_SHA512=$PASSWORD_HASH_SHA512 \
     python3 - "$ans" <<'PYEOF'
 import os, re, sys
@@ -187,6 +191,9 @@ s, n = re.subn(r'INTERFACESOPTS=".*?"', lambda m: block, s, count=1, flags=re.S)
 if not n:
     sys.exit("no INTERFACESOPTS in " + path)
 s = re.sub(r'^(USEROPTS="[^"]* )[^" ]*(")', r'\g<1>' + user + r'\g<2>', s, flags=re.M)
+s, n = re.subn(r'^HOSTNAMEOPTS="[^"]*"', 'HOSTNAMEOPTS="' + os.environ["HOSTNAME"] + '"', s, count=1, flags=re.M)
+if not n:
+    s += '\nHOSTNAMEOPTS="' + os.environ["HOSTNAME"] + '"\n' 
 s = re.sub(r'\$1=="[^"]*"', '$1=="' + user + '"', s)
 h = os.environ["PASSWORD_HASH_SHA512"]
 s = re.sub(r"^export USER_PASSWORD_HASH=.*$",

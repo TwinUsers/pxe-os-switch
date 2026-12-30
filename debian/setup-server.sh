@@ -12,11 +12,13 @@ ARCH=${ARCH:-amd64}
 ALLOW_INSTALL=${ALLOW_INSTALL:-0}
 ADMIN_USER_ENV=${ADMIN_USER:-}
 # shellcheck disable=SC1091
-PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}
+PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
 . "$script_dir/config.env"
 # Server address/interface overrides (e.g. Raspberry Pi: eth0, its LAN IP).
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
+# --hostname (env) wins over config.env default.
+[ -n "$HOSTNAME_ENV" ] && HOSTNAME=$HOSTNAME_ENV
 PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
 GATEWAY_IP=${GATEWAY_IP:-}
 DNS_IP=${DNS_IP:-$GATEWAY_IP}

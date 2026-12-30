@@ -22,7 +22,7 @@ curl http://<server-ip>:8080/install.sh | sudo bash
 - Install: first disk erased, GPT (ESP on UEFI, bios_grub on BIOS),
   ext4 root, 2 GiB swapfile, `nixos-generate-config` for hardware,
   generated `configuration.nix`: GRUB (efi removable / BIOS device),
-  hostname `nixos`, DHCP v4+v6 via dhcpcd, Europe/London, en_GB,
+  hostname `nixos` (or `--hostname NAME`), DHCP v4+v6 via dhcpcd, Europe/London, en_GB,
   UK keymap, `--user` in wheel with sudo + your password hash,
   root locked (`--no-root-passwd`), sshd on,
   `system.stateVersion` = release (don't change it later).

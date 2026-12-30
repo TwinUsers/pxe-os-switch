@@ -85,7 +85,6 @@ procfs /proc procfs rw
 EOF
 cat > /mnt/etc/rc.conf <<EOF
 rc_configured=YES
-hostname="__HOSTNAME__"
 dhcpcd=YES   # DHCP IPv4 + IPv6 autoconfig (SLAAC/DHCPv6), DNS from DHCP
 dhcpcd_flags=""
 sshd=YES
@@ -94,7 +93,11 @@ wscons=YES
 savecore=YES
 EOF
 # resolv.conf left to dhcpcd (DNS from DHCP)
-echo "__HOSTNAME__" > /mnt/etc/myname
+# Hostname only if --hostname was given; otherwise dhcpcd/DHCP provides it.
+if [ -n "__HOSTNAME__" ]; then
+    echo "__HOSTNAME__" > /mnt/etc/myname
+    echo "hostname=\"__HOSTNAME__\"" >> /mnt/etc/rc.conf
+fi
 ln -sf /usr/share/zoneinfo/__TIMEZONE__ /mnt/etc/localtime
 
 chroot /mnt useradd -m -G wheel -s /bin/sh __ADMIN_USER__ || die "useradd failed"

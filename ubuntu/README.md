@@ -27,7 +27,7 @@ Probe mode omits `autoinstall` from the kernel cmdline, so the installer
 is interactive and the disk is untouched until confirmed there.
 Autoinstall mode is fully unattended whole-disk install.
 
-Installed system: hostname `ubuntu`, the --user admin account,
+Installed system: hostname `ubuntu` (or `--hostname NAME`), the --user admin account,
 Europe/London, gb keyboard, DHCP IPv4 + IPv6 (netplan dhcp4/dhcp6,
 machine; no static IP), openssh-server with password login. SSH to the
 DHCP address from your router's leases. User/password via switch.sh

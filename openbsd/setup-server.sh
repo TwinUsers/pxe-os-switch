@@ -8,11 +8,13 @@
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ADMIN_USER_ENV=${ADMIN_USER:-}
-PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}
+PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
 # shellcheck disable=SC1091
 . "$script_dir/config.env"
 PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
+# --hostname (env) wins over config.env default.
+[ -n "$HOSTNAME_ENV" ] && HOSTNAME=$HOSTNAME_ENV
 PXE_SUBNET=${PXE_SUBNET:-$(echo "$PXE_IP" | sed 's/\.[0-9]*$/.0/')}
 TARGET_IP=${TARGET_IP:-$(echo "$PXE_SUBNET" | sed 's/\.0$/.201/')}
 GATEWAY_IP=${GATEWAY_IP:-}

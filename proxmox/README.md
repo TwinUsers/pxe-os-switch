@@ -52,7 +52,7 @@ password and sudo. There is no separate root password option.
 received and writes it out as the host's **static** management config
 on `vmbr0` — Proxmox does not run a DHCP client after install. Reserve
 the address on the router to keep it stable. IPv6 SLAAC/DHCPv6 seen
-during install is picked up. Hostname `proxmox.lan`, Europe/London,
+during install is picked up. Hostname `proxmox.lan` (or `<--hostname>.lan`), Europe/London,
 en-gb keyboard.
 
 Firmware: `--firmware bios|uefi` restricts PXE chainload to that mode;

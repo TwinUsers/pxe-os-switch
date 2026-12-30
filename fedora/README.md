@@ -17,7 +17,7 @@ sudo ../switch.sh fedora --user alice --install    # unattended, erases disk
   `clearpart --all` + autopart, minimal environment + openssh-server
   + sudo, then reboot.
 
-Installed system: hostname `fedora`, the --user admin account in wheel
+Installed system: hostname `fedora` (or `--hostname NAME`), the --user admin account in wheel
 (sudo; root locked), Europe/London, gb keymap, DHCP IPv4 + IPv6
 autoconfig, sshd on, SELinux enforcing, firewall with ssh allowed.
 SSH to the DHCP address from your router's leases.

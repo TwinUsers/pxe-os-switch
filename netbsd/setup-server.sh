@@ -84,7 +84,8 @@ render() {
         -e "s|__TARGET_IP__|$(sed_escape "$TARGET_IP")|g" \
         -e "s|__GATEWAY_IP__|$(sed_escape "$GATEWAY_IP")|g" \
         -e "s|__DNS_IP__|$(sed_escape "$DNS_IP")|g" \
-        -e "s|__HOSTNAME__|$(sed_escape "$HOSTNAME")|g" \
+        -e "s|__HOSTNAME_FIELD__|$([ -n "${HOSTNAME:-}" ] && echo ",$HOSTNAME")|g" \
+        -e "s|__HOSTNAME__|$(sed_escape "${HOSTNAME:-}")|g" \
         -e "s|__ADMIN_USER__|$(sed_escape "$ADMIN_USER")|g" \
         -e "s|__ADMIN_PASSWORD_HASH__|$(sed_escape "$ADMIN_PASSWORD_HASH")|g" \
         -e "s|__TIMEZONE__|$(sed_escape "$TIMEZONE")|g" \

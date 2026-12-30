@@ -10,7 +10,7 @@ dhcp-authoritative
 # Static-only range: only dhcp-host entries get leases.
 dhcp-range=__PXE_SUBNET__,static,__PXE_NETMASK__
 dhcp-ignore=tag:!known
-dhcp-host=__TARGET_MAC__,set:target,__TARGET_IP__,__HOSTNAME__,infinite
+dhcp-host=__TARGET_MAC__,set:target,__TARGET_IP____HOSTNAME_FIELD__,infinite
 dhcp-option=tag:target,option:router,__GATEWAY_IP__
 dhcp-option=tag:target,option:dns-server,__DNS_IP__
 dhcp-option=tag:target,option:domain-name,lan

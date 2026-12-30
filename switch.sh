@@ -2,7 +2,7 @@
 # Switch the PXE server between OS installers.
 # Usage: sudo ./switch.sh <os> --user NAME [--password PASS]
 #                          [--arch i386|amd64] [--release X] [--install]
-#                          [--firmware auto|bios|uefi]
+#                          [--firmware auto|bios|uefi] [--hostname NAME]
 #   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk
@@ -15,7 +15,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 os=${1:-}; shift || true
-arch=i386; arch_set=0; install=0; release=; mac=; server_ip=; iface=; gateway=
+arch=i386; arch_set=0; install=0; release=; mac=; server_ip=; iface=; gateway=; hostname=
 firmware=auto
 admin_user=; password=${PXE_PASSWORD:-}
 while [ $# -gt 0 ]; do
@@ -26,6 +26,7 @@ while [ $# -gt 0 ]; do
     --server-ip) server_ip=${2:?--server-ip needs an IPv4 address}; shift 2;;
     --interface) iface=${2:?--interface needs a name}; shift 2;;
     --gateway) gateway=${2:?--gateway needs an IPv4 address}; shift 2;;
+    --hostname) hostname=${2:?--hostname needs a name}; shift 2;;
     --user) admin_user=${2:?--user needs a name}; shift 2;;
     --password) password=${2:?--password needs a value}; shift 2;;
     --firmware) firmware=${2:?--firmware needs auto, bios or uefi}; shift 2;;
@@ -34,7 +35,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--install]" >&2; exit 1;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--install]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -129,6 +130,9 @@ print(h)' 2>/dev/null) || hash_bcrypt=
   password=
 fi
 
+if [ -n "$hostname" ]; then
+  echo "$hostname" | grep -qE '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' || { echo "--hostname must be a DNS label: lowercase letters/digits/hyphens, not starting/ending with a hyphen, max 63 chars" >&2; exit 1; }
+fi
 if [ -n "$mac" ]; then
   echo "$mac" | grep -qiE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || { echo "--mac must look like aa:bb:cc:dd:ee:ff" >&2; exit 1; }
 fi
@@ -160,7 +164,7 @@ case "$os" in
 esac
 
 echo "==> Setting up $os/$arch release $release PXE server (install=$install, user=$admin_user, firmware=$firmware)"
-ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
+ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME=$hostname PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
   ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 FIRMWARE=$firmware \
   PASSWORD_HASH_BCRYPT=$hash_bcrypt "./$os/setup-server.sh"
 

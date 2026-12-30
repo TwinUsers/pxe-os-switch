@@ -1,6 +1,6 @@
 # NetBSD 11.1 PXE install — target machine
 
-End state: NetBSD 11.1 (i386 default, or amd64 with --arch amd64) on the target's disk, hostname `netbsd`,
+End state: NetBSD 11.1 (i386 default, or amd64 with --arch amd64) on the target's disk, hostname from DHCP (or `--hostname NAME`),
 the admin user you pass to switch.sh (`--user`/`--password`, both
 required — no default user/password in the kit), sshd + ntpd on, DHCP
 IPv4 + IPv6 autoconfig (dhcpcd). Root has the
@@ -115,7 +115,7 @@ Reboot the target and repeat step 5 exactly. This time `i.sh`:
 - extracts the sets over HTTP
 - creates the --user admin account (wheel) with your password; root gets the same
   password so `su -` works (no doas/sudo in NetBSD base)
-- enables sshd, ntpd; sets hostname `netbsd`, timezone Europe/London
+- enables sshd, ntpd; sets hostname from DHCP (or `--hostname NAME`), timezone Europe/London
 - network: dhcpcd — DHCP IPv4 + IPv6 autoconfig, DNS from DHCP.
   No static IP on the installed system (`TARGET_IP` is only the
   install-time lease dnsmasq hands out during PXE)

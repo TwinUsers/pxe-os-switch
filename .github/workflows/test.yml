@@ -1,0 +1,31 @@
+name: Test
+
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: Run tests
+        run: ./tests/run.sh
+
+      - name: Build tarball
+        run: tar czf /tmp/pxe-os-switch.tar.gz --exclude=.git .
+
+      - name: Upload tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: pxe-os-switch
+          path: /tmp/pxe-os-switch.tar.gz

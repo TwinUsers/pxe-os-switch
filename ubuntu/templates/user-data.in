@@ -11,7 +11,9 @@ autoinstall:
     password: "__ADMIN_PASSWORD_HASH__"
   ssh:
     install-server: true
-    allow-pw: true
+    allow-pw: __SSH_ALLOW_PW__
+    authorized-keys: # __SSH_KEY_LINE__
+      - "__SSH_PUBKEY__ __SSH_KEY_LINE__"
   network:
     version: 2
     renderer: networkd

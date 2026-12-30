@@ -22,6 +22,14 @@ DNS_IP=${DNS_IP:-$GATEWAY_IP}
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
 [ -n "${PASSWORD_HASH_BCRYPT:-}" ] || { echo "ERROR: PASSWORD_HASH_BCRYPT required (use switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
 ADMIN_PASSWORD_HASH=$PASSWORD_HASH_BCRYPT
+# --ssh-key / --ssh-password-auth from switch.sh (optional).
+SSH_PUBKEY=${SSH_PUBKEY:-}
+SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-yes}
+case "$SSH_PASSWORD_AUTH" in yes|no) ;; *) echo "ERROR: SSH_PASSWORD_AUTH must be yes or no" >&2; exit 1;; esac
+if [ "$SSH_PASSWORD_AUTH" = no ] && [ -z "$SSH_PUBKEY" ]; then
+    echo "ERROR: SSH_PASSWORD_AUTH=no requires SSH_PUBKEY (use switch.sh --ssh-key FILE)" >&2; exit 1
+fi
+if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=false; fi
 
 # RELEASE env (e.g. 10.1) overrides NETBSD_VERSION from config.env.
 [ -n "${RELEASE:-}" ] && NETBSD_VERSION=$RELEASE
@@ -95,7 +103,10 @@ render() {
         -e "s|__NETBSD_SETS__|$(sed_escape "$NETBSD_SETS")|g" \
         -e "s|__TFTP_ROOT__|$(sed_escape "$TFTP_ROOT")|g" \
         -e "s|__HTTP_ROOT__|$(sed_escape "$HTTP_ROOT")|g" \
-        "$1" > "$2"
+        -e "s|__SSH_PUBKEY__|$(sed_escape "$SSH_PUBKEY")|g" \
+        -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
+        -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
+        "$1" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi > "$2"
 }
 
 log "Rendering configs and install script"

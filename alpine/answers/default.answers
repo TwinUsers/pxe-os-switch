@@ -39,6 +39,9 @@ USEROPTS="-a -u __ADMIN_USER__"  # -a = admin (wheel/doas); no extra groups
 export USER_PASSWORD_HASH='REPLACE_WITH_PASSWORD_HASH'
 
 SSHDOPTS="openssh"
+# Set by switch.sh --ssh-key/--ssh-password-auth via setup-server.sh.
+export SSH_PUBKEY=''
+export SSH_PASSWORD_AUTH='yes'
 NTPOPTS="none"  # minimal: no NTP daemon (add chrony later if wanted)
 
 # Traditional disk install with GRUB (BIOS, i386-pc) instead of Syslinux.
@@ -86,6 +89,23 @@ fi
 mkdir -p "$root/etc/runlevels/boot"
 ln -sf /etc/init.d/networking "$root/etc/runlevels/boot/networking"
 # resolv.conf left to the DHCP client (DNS from DHCP)
+
+# SSH public key for the admin user (--ssh-key), read from the answers
+# file like the password hash above.
+ssh_user="__ADMIN_USER__"
+ssh_pubkey=$(sed -n 's/^export SSH_PUBKEY=//p' /tmp/alpine.answers | head -n 1 | tr -d "'\042")
+ssh_pw_auth=$(sed -n 's/^export SSH_PASSWORD_AUTH=//p' /tmp/alpine.answers | head -n 1 | tr -d "'\042")
+if [ -n "$ssh_pubkey" ]; then
+    mkdir -p "$root/home/$ssh_user/.ssh"
+    printf '%s\n' "$ssh_pubkey" > "$root/home/$ssh_user/.ssh/authorized_keys"
+    chmod 700 "$root/home/$ssh_user/.ssh"
+    chmod 600 "$root/home/$ssh_user/.ssh/authorized_keys"
+    chroot "$root" chown -R "$ssh_user:$ssh_user" "/home/$ssh_user/.ssh" 2>/dev/null || \
+        chown -R "$(awk -F: -v u="$ssh_user" '$1==u{print $3":"$4}' "$root/etc/passwd")" "$root/home/$ssh_user/.ssh"
+fi
+if [ "$ssh_pw_auth" = no ] && [ -f "$root/etc/ssh/sshd_config" ]; then
+    printf '\nPasswordAuthentication no\nPubkeyAuthentication yes\n' >> "$root/etc/ssh/sshd_config"
+fi
 
 # Lock the empty root password created by setup-alpine -e.
 # Console/SSH root login is then disabled; use the admin user + doas.

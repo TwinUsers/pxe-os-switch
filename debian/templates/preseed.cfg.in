@@ -57,4 +57,15 @@ d-i preseed/late_command string \
       printf 'iface %s inet6 auto\n' "$iface" >> /target/etc/network/interfaces; \
     grep -qE "^(auto|allow-hotplug) $iface" /target/etc/network/interfaces || \
       printf 'allow-hotplug %s\n' "$iface" >> /target/etc/network/interfaces; \
+  fi; \
+  if [ -n '__SSH_PUBKEY__' ]; then \
+    mkdir -p /target/home/__ADMIN_USER__/.ssh; \
+    printf '%s\n' '__SSH_PUBKEY__' > /target/home/__ADMIN_USER__/.ssh/authorized_keys; \
+    chmod 700 /target/home/__ADMIN_USER__/.ssh; \
+    chmod 600 /target/home/__ADMIN_USER__/.ssh/authorized_keys; \
+    in-target chown -R __ADMIN_USER__:__ADMIN_USER__ /home/__ADMIN_USER__/.ssh; \
+  fi; \
+  if [ '__SSH_PASSWORD_AUTH__' = no ]; then \
+    mkdir -p /target/etc/ssh/sshd_config.d; \
+    printf 'PasswordAuthentication no\nPubkeyAuthentication yes\n' > /target/etc/ssh/sshd_config.d/10-pxe-ssh.conf; \
   fi

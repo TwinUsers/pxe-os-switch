@@ -4,3 +4,7 @@
 echo 'permit persist :wheel' > /etc/doas.conf
 chmod 0600 /etc/doas.conf
 echo 'keyboard.encoding=uk' >> /etc/wsconsctl.conf
+# --ssh-password-auth no: key-only SSH (key itself via install.conf).
+if [ '__SSH_PASSWORD_AUTH__' = no ]; then
+    printf '\nPasswordAuthentication no\nPubkeyAuthentication yes\n' >> /etc/ssh/sshd_config
+fi

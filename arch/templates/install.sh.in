@@ -111,6 +111,15 @@ usermod -p '$ADMIN_PASSWORD_HASH' "$ADMIN_USER"
 usermod -p '$ADMIN_PASSWORD_HASH' root
 sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
 # DHCP IPv4 + IPv6 autoconfig via dhcpcd (default config does both).
+if [ -n '__SSH_PUBKEY__' ]; then
+    install -d -m 700 -o "$ADMIN_USER" -g "$ADMIN_USER" "/home/$ADMIN_USER/.ssh"
+    printf '%s\n' '__SSH_PUBKEY__' > "/home/$ADMIN_USER/.ssh/authorized_keys"
+    chmod 600 "/home/$ADMIN_USER/.ssh/authorized_keys"
+    chown "$ADMIN_USER:$ADMIN_USER" "/home/$ADMIN_USER/.ssh/authorized_keys"
+fi
+if [ '__SSH_PASSWORD_AUTH__' = no ]; then
+    printf '\nPasswordAuthentication no\nPubkeyAuthentication yes\n' >> /etc/ssh/sshd_config
+fi
 systemctl enable dhcpcd sshd
 mkinitcpio -P
 if [ "$UEFI" = 1 ]; then

@@ -44,3 +44,5 @@ so `su -` from it works.
 Firmware: BIOS only (both arches); `--firmware uefi` is refused. Native bootblocks, not GRUB.
 
 Minimal sets only, sshd enabled at boot with password login for the admin user.
+
+SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).

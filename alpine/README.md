@@ -114,3 +114,5 @@ SSH in with the key from the answer file.
 Firmware: `--firmware bios|uefi` via switch.sh (amd64 only for uefi) sets
 `BOOTLOADER=grub`/`DISKLABEL=dos` or `BOOTLOADER=grub-efi`/`DISKLABEL=gpt`
 in the served answers; auto keeps grub/dos. i386 is BIOS only.
+
+SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).

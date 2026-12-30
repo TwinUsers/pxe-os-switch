@@ -30,6 +30,14 @@ fi
 # ADMIN_USER + PASSWORD_HASH_SHA512 from switch.sh --user/--password.
 [ -n "${ADMIN_USER:-}" ] || { echo "ERROR: ADMIN_USER required (use switch.sh --user NAME)" >&2; exit 1; }
 [ -n "${PASSWORD_HASH_SHA512:-}" ] || { echo "ERROR: PASSWORD_HASH_SHA512 required (use switch.sh --password/PXE_PASSWORD)" >&2; exit 1; }
+# --ssh-key / --ssh-password-auth from switch.sh (optional).
+SSH_PUBKEY=${SSH_PUBKEY:-}
+SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-yes}
+case "$SSH_PASSWORD_AUTH" in yes|no) ;; *) echo "ERROR: SSH_PASSWORD_AUTH must be yes or no" >&2; exit 1;; esac
+if [ "$SSH_PASSWORD_AUTH" = no ] && [ -z "$SSH_PUBKEY" ]; then
+    echo "ERROR: SSH_PASSWORD_AUTH=no requires SSH_PUBKEY (use switch.sh --ssh-key FILE)" >&2; exit 1
+fi
+if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=false; fi
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
@@ -147,8 +155,11 @@ render() {
         -e "s|__KERNEL_FLAVOR__|$(sed_escape "$KERNEL_FLAVOR")|g" \
         -e "s|__TFTP_ROOT__|$(sed_escape "$TFTP_ROOT")|g" \
         -e "s|__HTTP_ROOT__|$(sed_escape "$HTTP_ROOT")|g" \
+        -e "s|__SSH_PUBKEY__|$(sed_escape "$SSH_PUBKEY")|g" \
+        -e "s|__SSH_PASSWORD_AUTH__|$(sed_escape "$SSH_PASSWORD_AUTH")|g" \
+        -e "s|__SSH_ALLOW_PW__|$(sed_escape "$SSH_ALLOW_PW")|g" \
         -e "s|__DEFAULT_ITEM__|$default_item|g" \
-        "$src" > "$dst"
+        "$src" | if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi > "$dst"
 }
 
 log "Rendering boot script and service configs"
@@ -180,6 +191,7 @@ for ans in "$HTTP_ROOT"/answers/*.answers; do
     HOSTNAME=$HOSTNAME \
     BOOTLOADER=$BOOTLOADER DISKLABEL=$DISKLABEL \
     PASSWORD_HASH_SHA512=$PASSWORD_HASH_SHA512 \
+    SSH_PUBKEY="$SSH_PUBKEY" SSH_PASSWORD_AUTH="$SSH_PASSWORD_AUTH" \
     python3 - "$ans" <<'PYEOF'
 import os, re, sys
 path = sys.argv[1]
@@ -195,6 +207,14 @@ s, n = re.subn(r'^HOSTNAMEOPTS="[^"]*"', 'HOSTNAMEOPTS="' + os.environ["HOSTNAME
 if not n:
     s += '\nHOSTNAMEOPTS="' + os.environ["HOSTNAME"] + '"\n' 
 s = re.sub(r'\$1=="[^"]*"', '$1=="' + user + '"', s)
+s = re.sub(r'^ssh_user="[^"]*"', 'ssh_user="' + user + '"', s, flags=re.M)
+# SSH key / password-auth from switch.sh --ssh-key (idempotent).
+for key in ("SSH_PUBKEY", "SSH_PASSWORD_AUTH"):
+    val = os.environ.get(key, "")
+    s, n = re.subn(r"^export " + key + r"=.*$",
+                   "export " + key + "='" + val + "'", s, count=1, flags=re.M)
+    if not n:
+        s += "\nexport " + key + "='" + val + "'\n"
 h = os.environ["PASSWORD_HASH_SHA512"]
 s = re.sub(r"^export USER_PASSWORD_HASH=.*$",
            "export USER_PASSWORD_HASH='" + h + "'", s, flags=re.M)

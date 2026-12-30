@@ -3,6 +3,7 @@
 # Usage: sudo ./switch.sh <os> --user NAME [--password PASS]
 #                          [--arch i386|amd64] [--release X] [--install]
 #                          [--firmware auto|bios|uefi] [--hostname NAME]
+#                          [--ssh-key FILE] [--ssh-password-auth yes|no]
 #   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk
@@ -11,13 +12,17 @@
 #   --password PASS: that user's password (REQUIRED, or PXE_PASSWORD env;
 #     no baked-in password/hash). Prefer PXE_PASSWORD env: a
 #     command-line password lands in shell history and the process list.
+#   --ssh-key FILE: public key file; installed in the admin user's
+#     ~/.ssh/authorized_keys on every OS.
+#   --ssh-password-auth yes|no: default yes; no = key-only SSH login
+#     (requires --ssh-key, so you cannot lock yourself out).
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 os=${1:-}; shift || true
 arch=i386; arch_set=0; install=0; release=; mac=; server_ip=; iface=; gateway=; hostname=
 firmware=auto
-admin_user=; password=${PXE_PASSWORD:-}
+admin_user=; password=${PXE_PASSWORD:-}; ssh_key_file=; ssh_pubkey=; ssh_password_auth=yes
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) arch=${2:?--arch needs i386 or amd64}; arch_set=1; shift 2;;
@@ -30,12 +35,14 @@ while [ $# -gt 0 ]; do
     --user) admin_user=${2:?--user needs a name}; shift 2;;
     --password) password=${2:?--password needs a value}; shift 2;;
     --firmware) firmware=${2:?--firmware needs auto, bios or uefi}; shift 2;;
+    --ssh-key) ssh_key_file=${2:?--ssh-key needs a public key file}; shift 2;;
+    --ssh-password-auth) ssh_password_auth=${2:?--ssh-password-auth needs yes or no}; shift 2;;
     --install) install=1; shift;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
 case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--install]" >&2; exit 1;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--install]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -45,6 +52,26 @@ case "$admin_user" in
 esac
 [ ${#admin_user} -le 32 ] || { echo "--user too long (max 32)" >&2; exit 1; }
 [ -n "$password" ] || { echo "password required: --password PASS or PXE_PASSWORD env (no default password)" >&2; exit 1; }
+
+case "$ssh_password_auth" in yes|no) ;; *) echo "--ssh-password-auth must be yes or no" >&2; exit 1;; esac
+if [ -n "$ssh_key_file" ]; then
+  [ -f "$ssh_key_file" ] || { echo "--ssh-key: no such file: $ssh_key_file" >&2; exit 1; }
+  ssh_pubkey=$(cat "$ssh_key_file")
+  # Exactly one line, an OpenSSH public key, no quoting hazards (the key is
+  # embedded in shell/YAML/Nix/kickstart configs served to the target).
+  case "$ssh_pubkey" in
+    *$'\n'*) echo "--ssh-key: file must contain exactly one public key line" >&2; exit 1;;
+  esac
+  echo "$ssh_pubkey" | grep -qE '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/=]+( [A-Za-z0-9@._+ -]*)?$' \
+    || { echo "--ssh-key: not a recognised OpenSSH public key line (ssh-ed25519/ssh-rsa/ecdsa-*/sk-*)" >&2; exit 1; }
+  if command -v ssh-keygen >/dev/null; then
+    ssh-keygen -l -f "$ssh_key_file" >/dev/null 2>&1 \
+      || { echo "--ssh-key: ssh-keygen cannot parse $ssh_key_file" >&2; exit 1; }
+  fi
+fi
+if [ "$ssh_password_auth" = no ] && [ -z "$ssh_pubkey" ]; then
+  echo "--ssh-password-auth no requires --ssh-key (refusing to lock you out)" >&2; exit 1
+fi
 
 { [ "$os" = alpine ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ]; } && [ $arch_set = 0 ] && arch=amd64
 # Arch availability per OS.
@@ -166,10 +193,10 @@ esac
 echo "==> Setting up $os/$arch release $release PXE server (install=$install, user=$admin_user, firmware=$firmware)"
 ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME=$hostname PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
   ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 FIRMWARE=$firmware \
-  PASSWORD_HASH_BCRYPT=$hash_bcrypt "./$os/setup-server.sh"
+  PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth "./$os/setup-server.sh"
 
 echo
-echo "PXE server now serves: $os/$arch release $release, user=$admin_user (probe=$([ $install = 1 ] && echo no || echo yes))"
+echo "PXE server now serves: $os/$arch release $release, user=$admin_user${ssh_pubkey:+, ssh key installed} (probe=$([ $install = 1 ] && echo no || echo yes))"
 case "$os" in
   netbsd) echo "Target: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd <iface>; ftp http://$server_ip:8080/i.sh; sh i.sh";;
   alpine) echo "Target: PXE -> iPXE menu auto-starts Alpine $release/$arch installer after 10s.";;

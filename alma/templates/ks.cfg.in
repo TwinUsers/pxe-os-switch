@@ -12,6 +12,7 @@ firstboot --disable
 # Root locked; admin user in wheel with sudo (same model as Debian kit).
 rootpw --lock
 user --name=__ADMIN_USER__ --groups=wheel --password=__ADMIN_PASSWORD_HASH__ --iscrypted
+sshkey --username=__ADMIN_USER__ "__SSH_PUBKEY__ __SSH_KEY_LINE__"
 firewall --enabled --service=ssh
 selinux --enforcing
 services --enabled="sshd,NetworkManager"
@@ -30,4 +31,13 @@ reboot
 openssh-server
 NetworkManager
 sudo
+%end
+
+%post
+# --ssh-password-auth no: key-only SSH (drop-in; RHEL-family sshd_config
+# includes sshd_config.d). No-op when password auth is left on.
+if [ '__SSH_PASSWORD_AUTH__' = no ]; then
+    mkdir -p /etc/ssh/sshd_config.d
+    printf 'PasswordAuthentication no\nPubkeyAuthentication yes\n' > /etc/ssh/sshd_config.d/10-pxe-ssh.conf
+fi
 %end

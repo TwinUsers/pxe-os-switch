@@ -23,6 +23,7 @@ __GRUB_CONFIG__
     isNormalUser = true;
     extraGroups = [ "wheel" ];
     hashedPassword = "__ADMIN_PASSWORD_HASH__";
+    openssh.authorizedKeys.keys = [ "__SSH_PUBKEY__ __SSH_KEY_LINE__" ];
   };
   # Root password is locked (nixos-install --no-root-passwd);
   # administer via sudo from the wheel user above.
@@ -30,7 +31,7 @@ __GRUB_CONFIG__
 
   services.openssh = {
     enable = true;
-    settings.PasswordAuthentication = true;
+    settings.PasswordAuthentication = __SSH_ALLOW_PW__;
   };
 
   swapDevices = [ { device = "/swapfile"; size = 2048; } ];

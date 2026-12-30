@@ -34,3 +34,5 @@ that option is for other machines.
 
 Firmware: `--firmware bios|uefi` via switch.sh (amd64 only for uefi) preseeds
 msdos+grub-pc or gpt+ESP+grub-efi; auto lets the installer detect. i386 BIOS only.
+
+SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).

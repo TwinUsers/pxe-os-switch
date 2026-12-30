@@ -10,4 +10,15 @@ if ! command -v sudo >/dev/null 2>&1; then
     apt-get update -qq && apt-get install -y -qq sudo || true
 fi
 getent group sudo >/dev/null && usermod -aG sudo "$user"
+if [ -n '__SSH_PUBKEY__' ]; then
+    install -d -m 700 -o "$user" -g "$user" "/home/$user/.ssh"
+    printf '%s\n' '__SSH_PUBKEY__' > "/home/$user/.ssh/authorized_keys"
+    chmod 600 "/home/$user/.ssh/authorized_keys"
+    chown "$user:$user" "/home/$user/.ssh/authorized_keys"
+fi
+if [ '__SSH_PASSWORD_AUTH__' = no ]; then
+    mkdir -p /etc/ssh/sshd_config.d
+    printf 'PasswordAuthentication no\nPubkeyAuthentication yes\n' > /etc/ssh/sshd_config.d/10-pxe-ssh.conf
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+fi
 exit 0

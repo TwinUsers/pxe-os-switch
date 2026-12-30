@@ -39,3 +39,5 @@ served by nginx.
 
 Firmware: `--firmware` non-auto is refused — subiquity cannot force it.
 Boot the target in UEFI (GPT) or BIOS (MBR) mode; auto detects.
+
+SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).

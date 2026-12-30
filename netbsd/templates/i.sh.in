@@ -105,6 +105,16 @@ chroot /mnt useradd -m -G wheel -s /bin/sh __ADMIN_USER__ || die "useradd failed
 # The admin user is in wheel, so `su -` works. Change root's later if you like.
 chroot /mnt usermod -p '__ADMIN_PASSWORD_HASH__' root || die "setting root password failed"
 chroot /mnt usermod -p '__ADMIN_PASSWORD_HASH__' __ADMIN_USER__ || die "setting admin password failed"
+if [ -n '__SSH_PUBKEY__' ]; then
+    mkdir -p /mnt/home/__ADMIN_USER__/.ssh
+    printf '%s\n' '__SSH_PUBKEY__' > /mnt/home/__ADMIN_USER__/.ssh/authorized_keys
+    chmod 700 /mnt/home/__ADMIN_USER__/.ssh
+    chmod 600 /mnt/home/__ADMIN_USER__/.ssh/authorized_keys
+    chroot /mnt chown -R __ADMIN_USER__ /home/__ADMIN_USER__/.ssh
+fi
+if [ '__SSH_PASSWORD_AUTH__' = no ]; then
+    printf '\nPasswordAuthentication no\nPubkeyAuthentication yes\n' >> /mnt/etc/ssh/sshd_config
+fi
 
 # NetBSD native bootloader (MBR -> bootxx_ffsv2 -> /boot), serial+PC console.
 cp /mnt/usr/mdec/boot /mnt/boot

@@ -36,3 +36,5 @@ Caveats: Anaconda wants ~2 GB+ RAM; the target needs internet access to
 reach the CentOS Stream mirrors for packages; kickstart is served over plain
 HTTP on the LAN and contains the admin password hash. Render/syntax
 checked, not hardware-tested.
+
+SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).

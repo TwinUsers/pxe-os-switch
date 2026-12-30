@@ -56,3 +56,5 @@ Caveats:
 Firmware: `--firmware bios|uefi` via switch.sh forces GRUB i386-pc
 (bios_grub partition) or x86_64-efi (ESP), GPT either way; auto detects
 from the boot mode. Forcing uefi on a BIOS-booted target aborts the install.
+
+SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).

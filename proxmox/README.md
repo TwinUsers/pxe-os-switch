@@ -67,3 +67,5 @@ VT-x/AMD-V; first setup downloads the ~1.8 GB ISO; `answer.toml` and
 password hash; enterprise repo is enabled by default in the installed
 system (no-subscription repo not configured — add it or a subscription
 before `apt update`). Render/syntax checked, not hardware-tested.
+
+SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).

@@ -36,3 +36,5 @@ Caveats: not hardware-tested. Target needs internet
 `nixos-install` builds from the live image's channel, so the
 installed system matches `--release`. configuration.nix + install.sh
 contain the password hash over plain HTTP — LAN only.
+
+SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).

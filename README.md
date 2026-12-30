@@ -112,6 +112,17 @@ Server IP/interface auto-detect from the default route; override with
 `--hostname NAME` sets the installed hostname on every OS (DNS label:
 lowercase/digits/hyphens, max 63). Default is the OS name, except NetBSD
 where the default is none (DHCP provides it). Proxmox gets `<name>.lan`.
+`--ssh-key FILE` installs that public key in the admin user's
+`~/.ssh/authorized_keys` (0700/0600, correct owner) on every OS, via each
+installer's native mechanism where one exists (kickstart `sshkey`,
+autoinstall `authorized-keys`, OpenBSD `Public ssh key for user`, NixOS
+`authorizedKeys.keys`) and a post-install write elsewhere.
+`--ssh-password-auth no` additionally disables SSH password login
+(key-only); it requires `--ssh-key` so you cannot lock yourself out.
+Default is password auth on, key optional. The public key is not secret,
+but it is served to the target over plain HTTP like the rest of the
+install config — LAN only, as with everything here.
+
 
 NetBSD and OpenBSD need the target's MAC (their dnsmasq serves DHCP
 only to that machine): `--mac aa:bb:cc:dd:ee:ff`. The other OSes use proxyDHCP and

@@ -56,7 +56,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
+          tag="${GITHUB_SHA::7}"
+          # Keep only the newest release: delete previous ones and their tags.
+          for old in $(gh release list --limit 100 --json tagName --jq '.[].tagName'); do
+            [ "$old" = "$tag" ] && continue
+            echo "deleting previous release $old"
+            gh release delete "$old" --yes --cleanup-tag || true
+          done
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "release $tag already exists, skipping"
             exit 0
@@ -65,4 +71,4 @@ jobs:
             /tmp/pxe-os-switch.tar.gz \
             /tmp/pxe-os-switch.tar.gz.sha256 \
             --title "pxe-os-switch $tag" \
-            --notes "Automated release from commit $GITHUB_SHA. Tests passed. Verify with: sha256sum -c pxe-os-switch.tar.gz.sha256"
+            --notes "Latest release from commit $GITHUB_SHA. Verify with: sha256sum -c pxe-os-switch.tar.gz.sha256"

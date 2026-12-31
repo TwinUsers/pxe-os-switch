@@ -1,6 +1,6 @@
 # PXE OS Switch
 
-Install thirteen different operating systems over PXE from one small Debian
+Install fourteen different operating systems over PXE from one small Debian
 server — pick an OS, PXE-boot the target, get a minimal system with SSH.
 
 `switch.sh` points the server at one OS installer at a time. Switching
@@ -15,9 +15,9 @@ or server IP. You supply the admin user and password on every run.
 
 ## Features
 
-- **Thirteen OSes** from one server: NetBSD, Alpine, Debian, Ubuntu, Arch,
+- **Fourteen OSes** from one server: NetBSD, Alpine, Debian, Ubuntu, Arch,
   Fedora, Proxmox VE, Rocky, AlmaLinux, CentOS Stream, OpenBSD, NixOS,
-  Slackware
+  Slackware, openSUSE
 - **Probe / install modes** — probe boots the installer with the disk
   untouched; `--install` makes the next PXE boot erase and install
 - **Auto-revert to probe** — by default `--install` arms a completion
@@ -57,6 +57,7 @@ or server IP. You supply the admin user and password on every run.
 | OpenBSD | 8.0 | 8.0 | amd64 8.0 | pxeboot + autoinstall | Needs `--mac`, BIOS only, HTTP port 80 |
 | NixOS | dropped | 26.11 | amd64 26.11 | iPXE + netboot script | One manual `curl` step on target |
 | Slackware | 15.0 (i586) | 15.0 | amd64 15.0 | iPXE + installer initrd script | i586: no SSE2 needed; packages from mirror |
+| openSUSE | — (Tumbleweed i586 not served) | Leap 16.1 / Tumbleweed | amd64 16.1 | iPXE + Agama JSON profile | Leap <16 (YaST) refused; 2 GB+ RAM |
 
 NetBSD and Debian default to i386, which suits old 32-bit hardware;
 everything else defaults to amd64. Unsupported arch/firmware
@@ -83,7 +84,7 @@ syntax/render-checked, not hardware-tested — probe first.
 
 ### Router / DHCP
 
-For eleven of the thirteen OSes the kit's dnsmasq runs in **proxyDHCP**
+For twelve of the fourteen OSes the kit's dnsmasq runs in **proxyDHCP**
 mode: your router stays the DHCP server and hands out addresses as
 usual, while the kit only adds PXE boot information. They coexist
 without configuration changes.
@@ -153,7 +154,7 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 
 | Variable | Values | Default | Meaning |
 |---|---|---|---|
-| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` `slackware` | — (required) | Installer to serve |
+| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` `slackware` `opensuse` | — (required) | Installer to serve |
 | `--user NAME` | username | — (required) | Admin user created on the installed system (sudo/doas via wheel) |
 | `--password PASS` | password | — (required*) | That user's password. Prefer `PXE_PASSWORD` env (below) |
 | `PXE_PASSWORD` (env) | password | — (required*) | Same as `--password`, kept out of shell history: `sudo PXE_PASSWORD='...' ./switch.sh ...` |
@@ -167,7 +168,7 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 | `--gateway A.B.C.D` | IPv4 | detected default route | Gateway/DNS for static `--ip` installs |
 | `--ssh-key FILE` | public key file | none | Key installed in admin user's `~/.ssh/authorized_keys` |
 | `--ssh-password-auth` | `yes` \| `no` | `yes` | `no` = key-only SSH login (requires `--ssh-key`) |
-| `--packages a,b` | comma list | none | Extra packages on top of minimal (names are per-OS: apt/dnf/apk/pacman/nixpkgs/pkgsrc/OpenBSD/Slackware) |
+| `--packages a,b` | comma list | none | Extra packages on top of minimal (names are per-OS: apt/dnf/apk/pacman/nixpkgs/pkgsrc/OpenBSD/Slackware/zypper) |
 | `--timezone ZONE` | zoneinfo name | `Europe/London` | Installed system timezone |
 | `--keymap MAP` | `gb` `us` `de` ... | `gb` | Console keyboard map (`gb` maps to `uk` on Arch/NixOS/NetBSD/OpenBSD/Slackware, `en-gb` on Proxmox) |
 | `--locale LOC` | `en_GB.UTF-8` style | `en_GB.UTF-8` | Installed system locale (Alpine/NetBSD/OpenBSD: `LANG` only, limited) |
@@ -205,7 +206,8 @@ On NVMe/virtio targets pass `--disk nvme0n1` / `--disk vda`.
 `11.1`/`10.1`, Debian `12`/`13` or `bookworm`/`trixie`, Ubuntu
 `26.04`/`24.04`, Fedora `45`/`44`, Rocky/Alma `10`/`9`/`8`, CentOS
 Stream `10`/`9`, Proxmox `9.3`/`9.2`, NixOS `26.11`/`26.05`/`unstable`,
-Arch `latest`, Slackware `15.0`/`current`.
+Arch `latest`, Slackware `15.0`/`current`, openSUSE Leap
+`16.1`/`16.0` or `tumbleweed`.
 
 ## Examples
 
@@ -230,6 +232,9 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh arch --user alice --install
 
 # Slackware 15.0 (amd64; --arch i386 for 32-bit i586)
 sudo PXE_PASSWORD='yourpass' ./switch.sh slackware --user alice --install
+
+# openSUSE Leap 16.1 (Agama; --release tumbleweed for rolling)
+sudo PXE_PASSWORD='yourpass' ./switch.sh opensuse --user alice --install
 
 # Fedora 45 / Rocky 10 / AlmaLinux 10 / CentOS Stream 10
 sudo PXE_PASSWORD='yourpass' ./switch.sh fedora --user alice --install
@@ -286,7 +291,7 @@ until you switch back to probe manually.
    answer file / install script) with your user, hash, hostname, and
    network choices, and serves them via TFTP + HTTP (port 8080;
    OpenBSD uses port 80 because its autoinstall hardcodes it).
-3. The target PXE-boots. For the eleven proxyDHCP OSes, dnsmasq matches
+3. The target PXE-boots. For the twelve proxyDHCP OSes, dnsmasq matches
    the client architecture and chainloads iPXE — `undionly.kpxe` for
    BIOS, `ipxe.efi` for UEFI — and iPXE fetches the installer kernel
    and answers over HTTP. For NetBSD/OpenBSD, dnsmasq answers DHCP
@@ -437,6 +442,14 @@ by the distro's shim.
   i386 is i586 (no SSE2), BIOS only; amd64 BIOS/UEFI with GRUB.
   Packages are the release tree — `slackpkg upgrade-all` after
   first boot for patches. Done-marker stops reinstall loops.
+- **openSUSE** — Leap 16.1 default (16.0 and `tumbleweed` also work),
+  Agama installer: setup downloads the ~750 MB Agama ISO, verifies its
+  published sha256, extracts kernel/initrd/squashfs and serves them over
+  HTTP; unattended via JSON profile (`inst.auto=`). Leap <16 used
+  YaST/AutoYaST and is refused. Minimal = `minimal_base` pattern +
+  openssh-server/sudo, ext4 root by default (openSUSE's own default is
+  btrfs; `--filesystem btrfs` for that), root locked, admin in wheel.
+  Probe boots interactive Agama (web UI on the target's IP).
 - **NixOS** — there is no official netboot tarball, so the kit uses
   the nix-community netboot images (the same ones netboot.xyz uses).
   The live environment has no auto-run hook: after PXE boot, run the
@@ -547,7 +560,8 @@ pxe-os-switch/
 ├── centos/
 ├── openbsd/
 ├── nixos/
-└── slackware/
+├── slackware/
+└── opensuse/
 ```
 
 Each sub-kit's `setup-server.sh` can also be run directly, but

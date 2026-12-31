@@ -15,7 +15,7 @@ check() { # check NAME COMMAND...
     if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi
 }
 
-OSES="netbsd alpine debian ubuntu arch fedora proxmox rocky alma centos openbsd nixos slackware"
+OSES="netbsd alpine debian ubuntu arch fedora proxmox rocky alma centos openbsd nixos slackware opensuse"
 
 echo "== syntax: bash -n switch.sh + setup scripts"
 check "bash -n switch.sh" bash -n switch.sh
@@ -117,6 +117,10 @@ refuse "rocky --filesystem btrfs" "no btrfs support" \
     env PXE_PASSWORD='x' bash ./switch.sh rocky --user alice --filesystem btrfs
 refuse "slackware i386 --firmware uefi" "i386 is BIOS only" \
     env PXE_PASSWORD=testpass bash ./switch.sh slackware --user alice --arch i386 --firmware uefi
+refuse "opensuse --arch i386" "amd64 only" \
+    env PXE_PASSWORD=testpass bash ./switch.sh opensuse --user alice --arch i386
+refuse "opensuse --release 15.6" "must be 16.1, 16.0 or tumbleweed" \
+    env PXE_PASSWORD=testpass bash ./switch.sh opensuse --user alice --release 15.6
 refuse "unknown option" "unknown option" \
     env PXE_PASSWORD=testpass bash ./switch.sh debian --user alice --frobnicate
 # --keep-installing must be a known option: with --user missing it refuses
@@ -130,7 +134,7 @@ echo "== template placeholder audit + README checks"
 if python3 - <<'PY'
 import pathlib, re, sys
 root = pathlib.Path('.')
-oses = "netbsd alpine debian ubuntu arch fedora proxmox rocky alma centos openbsd nixos slackware".split()
+oses = "netbsd alpine debian ubuntu arch fedora proxmox rocky alma centos openbsd nixos slackware opensuse".split()
 errors = []
 
 # Every __PLACEHOLDER__ in an OS's templates must be substituted by its

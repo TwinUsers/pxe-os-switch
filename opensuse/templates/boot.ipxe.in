@@ -1,0 +1,6 @@
+#!ipxe
+dhcp
+echo openSUSE __RELEASE__ amd64 Agama installer (ALLOW_INSTALL=__ALLOW_INSTALL__)
+kernel http://__PXE_IP__:__HTTP_PORT__/linux __KERNEL_ARGS__
+initrd http://__PXE_IP__:__HTTP_PORT__/initrd
+boot

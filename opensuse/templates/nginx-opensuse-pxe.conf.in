@@ -1,0 +1,18 @@
+server {
+    listen __PXE_IP__:__HTTP_PORT__;
+    server_name _;
+    root __HTTP_ROOT__;
+    autoindex off;
+    access_log /var/log/nginx/opensuse-pxe-access.log;
+
+    location / {
+        try_files $uri =404;
+    }
+
+    # Install-complete callback: installer GETs /pxe-done/<token>;
+    # pxe-probe-watcher tails this log and reverts PXE to probe.
+    location /pxe-done/ {
+        access_log /var/log/nginx/pxe-done.log;
+        return 204;
+    }
+}

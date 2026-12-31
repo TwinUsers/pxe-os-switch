@@ -9,7 +9,7 @@
 #                          [--packages a,b] [--timezone ZONE] [--keymap MAP]
 #                          [--locale LOC] [--domain NAME] [--swap SIZE|none]
 #                          [--filesystem ext4|xfs|btrfs]
-#   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos | slackware
+#   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos | slackware | opensuse
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk.
 #     By default the install is armed: the installer notifies the
@@ -76,8 +76,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
-case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install] [--keep-installing]" >&2; exit 1;;
+case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware|opensuse) ;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware|opensuse --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install] [--keep-installing]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -108,7 +108,7 @@ if [ "$ssh_password_auth" = no ] && [ -z "$ssh_pubkey" ]; then
   echo "--ssh-password-auth no requires --ssh-key (refusing to lock you out)" >&2; exit 1
 fi
 
-{ [ "$os" = alpine ] || [ "$os" = ubuntu ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ] || [ "$os" = slackware ]; } && [ $arch_set = 0 ] && arch=amd64
+{ [ "$os" = alpine ] || [ "$os" = ubuntu ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ] || [ "$os" = slackware ] || [ "$os" = opensuse ]; } && [ $arch_set = 0 ] && arch=amd64
 # Arch availability per OS.
 case "$os:$arch" in
   proxmox:i386)
@@ -123,6 +123,8 @@ case "$os:$arch" in
     echo "NixOS dropped i686; use --arch amd64" >&2; exit 1;;
   ubuntu:i386)
     echo "Ubuntu dropped i386 after 18.04; use --arch amd64" >&2; exit 1;;
+  opensuse:i386)
+    echo "openSUSE Leap is amd64 only here (Tumbleweed i586 exists but is not served); use --arch amd64" >&2; exit 1;;
 esac
 # Firmware support per OS. Partition scheme follows firmware
 # (UEFI->GPT+ESP, BIOS->MBR or the kit's existing BIOS layout).
@@ -142,7 +144,7 @@ case "$os" in
       fw_refuse "subiquity autoinstall cannot force firmware mode; boot the target in the mode you want (UEFI->GPT, BIOS->MBR) and leave --firmware auto"
     fi
     ;;
-  arch|fedora|proxmox|nixos)
+  arch|fedora|proxmox|nixos|opensuse)
     : # amd64 bios/uefi both supported (GRUB either way)
     ;;
 esac
@@ -151,10 +153,14 @@ esac
 case "$os:$arch" in
   netbsd:*)  def=11.1;;   alpine:amd64) def=3.25.1;;  alpine:i386) def=3.18.12;;
   debian:i386) def=12;;   debian:amd64) def=13;;
-  ubuntu:*)  def=26.04;;  arch:*) def=latest;;  fedora:*) def=45;;  rocky:*) def=10;;  alma:*) def=10;;  proxmox:*) def=9.3;;  openbsd:*) def=8.0;;  nixos:*) def=26.11;;  centos:*) def=10;;  slackware:*) def=15.0;;
+  ubuntu:*)  def=26.04;;  arch:*) def=latest;;  fedora:*) def=45;;  rocky:*) def=10;;  alma:*) def=10;;  proxmox:*) def=9.3;;  openbsd:*) def=8.0;;  nixos:*) def=26.11;;  centos:*) def=10;;  slackware:*) def=15.0;;  opensuse:*) def=16.1;;
 esac
 release=${release:-$def}
 case "$release" in *[!A-Za-z0-9._-]*|'') echo "--release has invalid characters: $release" >&2; exit 1;; esac
+if [ "$os" = opensuse ]; then
+  case "$release" in 16.1|16.0|tumbleweed) ;;
+    *) echo "--release for opensuse must be 16.1, 16.0 or tumbleweed (Leap <16 used YaST/AutoYaST, not Agama; got: $release)" >&2; exit 1;; esac
+fi
 if [ "$os" = alpine ] && [ "$arch" = i386 ]; then
   case "$release" in 3.1[0-8].*|3.[0-9].*) ;;
     *) echo "WARNING: Alpine $release i386 needs SSE2 (3.18.x is the last release without it).";; esac
@@ -337,7 +343,7 @@ for f in /etc/dnsmasq.d/*-pxe.conf /etc/nginx/sites-enabled/*-pxe /etc/nginx/con
 done
 probe_watcher_enabled=0
 systemctl is-enabled pxe-probe-watcher >/dev/null 2>&1 && probe_watcher_enabled=1 || true
-for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos slackware; do
+for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos slackware opensuse; do
   systemctl is-enabled "${other}-pxe-watcher" >/dev/null 2>&1 && echo "$other" >> "$snap/watchers-enabled" || true
 done
 restore_snapshot() {
@@ -349,7 +355,7 @@ restore_snapshot() {
     rm -f "$f"
   done
   if [ -d "$snap/etc" ]; then cp -a "$snap/etc/." /etc/; fi
-  for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos slackware; do
+  for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos slackware opensuse; do
     if [ -f "$snap/watchers-enabled" ] && grep -qx "$other" "$snap/watchers-enabled"; then
       systemctl enable --now "${other}-pxe-watcher" >/dev/null 2>&1 || true
     else
@@ -367,7 +373,7 @@ restore_snapshot() {
   rm -rf "$snap"
 }
 echo "==> Disabling other OS PXE configs"
-for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos slackware; do
+for other in netbsd alpine debian ubuntu arch fedora proxmox rocky alma openbsd nixos centos slackware opensuse; do
   [ "$other" = "$os" ] && continue
   rm -f "/etc/dnsmasq.d/${other}-pxe.conf" \
         "/etc/nginx/sites-enabled/${other}-pxe" \
@@ -483,6 +489,7 @@ case "$os" in
   proxmox) echo "Target: PXE -> iPXE -> Proxmox VE $release installer (needs 4GB+ RAM; root password = the one you gave).";;
   openbsd) echo "Target: PXE (BIOS) -> pxeboot -> bsd.rd; autoinstall only with --install.";;
   nixos) echo "Target: PXE -> iPXE -> NixOS $release live env; then: curl http://$server_ip:8080/install.sh | sudo bash (installs only with --install).";;
-  slackware) echo "Target: PXE -> iPXE -> Slackware $release installer; unattended install only with --install (packages from mirrors.slackware.com).";;
+  slackware) echo "Target: PXE -> iPXE -> Slackware $release installer; unattended install only with --install (packages from mirrors.slackware.com)." ;;
+  opensuse) echo "Target: PXE -> iPXE -> openSUSE $release Agama installer (needs 2GB+ RAM, packages from download.opensuse.org)." ;;
 esac
 echo "Watch: journalctl -u dnsmasq -f"

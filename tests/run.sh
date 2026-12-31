@@ -119,6 +119,8 @@ refuse "slackware i386 --firmware uefi" "i386 is BIOS only" \
     env PXE_PASSWORD=testpass bash ./switch.sh slackware --user alice --arch i386 --firmware uefi
 refuse "opensuse --arch i386" "amd64 only" \
     env PXE_PASSWORD=testpass bash ./switch.sh opensuse --user alice --arch i386
+refuse "debian-kvm --arch i386" "debian-kvm is amd64 only" \
+    env PXE_PASSWORD=x bash ./switch.sh debian-kvm --user alice --arch i386
 refuse "opensuse --release 15.6" "must be 16.1, 16.0 or tumbleweed" \
     env PXE_PASSWORD=testpass bash ./switch.sh opensuse --user alice --release 15.6
 refuse "unknown option" "unknown option" \
@@ -201,6 +203,50 @@ if [ -z "$macs" ]; then
     ok "no baked MAC addresses (doc example aa:bb:cc:dd:ee:ff allowed)"
 else
     bad "no baked MAC addresses"; echo "$macs"
+fi
+
+echo "== debian-kvm template render (packages/groups only in KVM mode)"
+# Simulate debian setup render pipeline for preseed.cfg.in: placeholder
+# substitution for the package placeholders + __KVM_LINE__ conditional.
+kvm_render() { # $1 = KVM_TEMPLATE 0|1
+    if [ "$1" = 1 ]; then
+        kvm_pkgs=' qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst cpu-checker'
+    else
+        kvm_pkgs=
+    fi
+    sed -e "s|__KVM_PACKAGES_SPACE__|$kvm_pkgs|g" \
+        -e "s|__EXTRA_PACKAGES_SPACE__| htop|g" \
+        -e "s|__ADMIN_USER__|alice|g" \
+        debian/templates/preseed.cfg.in \
+      | if [ "$1" = 1 ]; then sed 's| *__KVM_LINE__||g'; else sed '/__KVM_LINE__/d'; fi \
+      | sed 's/__[A-Z][A-Z0-9_]*__/dummy/g'
+}
+if kvm_render 1 > "$tmp/preseed-kvm.cfg" \
+   && grep -q 'pkgsel/include string openssh-server sudo qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst cpu-checker htop' "$tmp/preseed-kvm.cfg" \
+   && grep -q 'usermod -aG libvirt,kvm alice' "$tmp/preseed-kvm.cfg" \
+   && grep -q 'systemctl enable libvirtd' "$tmp/preseed-kvm.cfg" \
+   && grep -q 'virsh net-autostart default' "$tmp/preseed-kvm.cfg" \
+   && ! grep -q '__KVM' "$tmp/preseed-kvm.cfg"; then
+    ok "debian-kvm preseed: KVM packages, groups, libvirtd, net-autostart"
+else
+    bad "debian-kvm preseed: KVM packages, groups, libvirtd, net-autostart"
+fi
+if kvm_render 0 > "$tmp/preseed-plain.cfg" \
+   && grep -q 'pkgsel/include string openssh-server sudo htop' "$tmp/preseed-plain.cfg" \
+   && ! grep -qi 'qemu\|libvirt\|virsh\|kvm' "$tmp/preseed-plain.cfg"; then
+    ok "plain debian preseed unchanged (no KVM packages/groups)"
+else
+    bad "plain debian preseed unchanged (no KVM packages/groups)"
+fi
+# Wiring: switch maps debian-kvm to debian setup with KVM_TEMPLATE=1,
+# revert maps it back, hostname default is debian-kvm in the setup.
+if grep -q 'setup_os=debian; kvm_template=1' switch.sh \
+   && grep -q 'KVM_TEMPLATE=' switch.sh \
+   && grep -q 'setup_os=debian' pxe-revert-probe.sh \
+   && grep -q 'HOSTNAME=debian-kvm' debian/setup-server.sh; then
+    ok "debian-kvm wiring (switch/revert/setup hostname default)"
+else
+    bad "debian-kvm wiring (switch/revert/setup hostname default)"
 fi
 
 echo "== install-complete callback: watcher + revert simulation"
@@ -363,3 +409,4 @@ fi
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
+

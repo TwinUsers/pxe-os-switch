@@ -1,6 +1,6 @@
 # PXE OS Switch
 
-Install fourteen different operating systems over PXE from one small Debian
+Install fifteen different operating systems over PXE from one small Debian
 server — pick an OS, PXE-boot the target, get a minimal system with SSH.
 
 `switch.sh` points the server at one OS installer at a time. Switching
@@ -15,9 +15,9 @@ or server IP. You supply the admin user and password on every run.
 
 ## Features
 
-- **Fourteen OSes** from one server: NetBSD, Alpine, Debian, Ubuntu, Arch,
-  Fedora, Proxmox VE, Rocky, AlmaLinux, CentOS Stream, OpenBSD, NixOS,
-  Slackware, openSUSE
+- **Fifteen OSes** from one server: NetBSD, Alpine, Debian, Debian+KVM
+  (`debian-kvm` template), Ubuntu, Arch, Fedora, Proxmox VE, Rocky,
+  AlmaLinux, CentOS Stream, OpenBSD, NixOS, Slackware, openSUSE
 - **Probe / install modes** — probe boots the installer with the disk
   untouched; `--install` makes the next PXE boot erase and install
 - **Auto-revert to probe** — by default `--install` arms a completion
@@ -47,6 +47,7 @@ or server IP. You supply the admin user and password on every run.
 | NetBSD | 11.1 | 11.1 | i386 11.1 | pxeboot + TFTP kernel, sysinst script | Needs `--mac`, BIOS only |
 | Alpine | 3.18.12 (EOL) | 3.25.1 | amd64 3.25.1 | iPXE + answer file, GRUB | i386 pinned to 3.18: newer needs SSE2 |
 | Debian | 12 bookworm | 13 trixie (13.8) | i386 12 | iPXE + preseed | 12 is the last i386 release |
+| Debian+KVM | — (amd64 only) | 13 trixie | amd64 13 | iPXE + preseed (debian template) | KVM/libvirt host; needs VT-x/AMD-V |
 | Ubuntu | dropped after 18.04 | 26.04 LTS | amd64 26.04 | iPXE + autoinstall | Needs 2 GB+ RAM, fetches ISO |
 | Arch | dropped 2017 | latest (rolling) | amd64 latest | iPXE + archiso script | Needs internet + 2 GB+ RAM |
 | Fedora | dropped after 30 | 45 | amd64 45 | iPXE + kickstart | Anaconda, 2 GB+ RAM |
@@ -84,7 +85,7 @@ syntax/render-checked, not hardware-tested — probe first.
 
 ### Router / DHCP
 
-For twelve of the fourteen OSes the kit's dnsmasq runs in **proxyDHCP**
+For thirteen of the fifteen OSes the kit's dnsmasq runs in **proxyDHCP**
 mode: your router stays the DHCP server and hands out addresses as
 usual, while the kit only adds PXE boot information. They coexist
 without configuration changes.
@@ -154,7 +155,7 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 
 | Variable | Values | Default | Meaning |
 |---|---|---|---|
-| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` `slackware` `opensuse` | — (required) | Installer to serve |
+| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` `slackware` `opensuse` `debian-kvm` | — (required) | Installer to serve |
 | `--user NAME` | username | — (required) | Admin user created on the installed system (sudo/doas via wheel) |
 | `--password PASS` | password | — (required*) | That user's password. Prefer `PXE_PASSWORD` env (below) |
 | `PXE_PASSWORD` (env) | password | — (required*) | Same as `--password`, kept out of shell history: `sudo PXE_PASSWORD='...' ./switch.sh ...` |
@@ -168,7 +169,7 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 | `--gateway A.B.C.D` | IPv4 | detected default route | Gateway/DNS for static `--ip` installs |
 | `--ssh-key FILE` | public key file | none | Key installed in admin user's `~/.ssh/authorized_keys` |
 | `--ssh-password-auth` | `yes` \| `no` | `yes` | `no` = key-only SSH login (requires `--ssh-key`) |
-| `--packages a,b` | comma list | none | Extra packages on top of minimal (names are per-OS: apt/dnf/apk/pacman/nixpkgs/pkgsrc/OpenBSD/Slackware/zypper) |
+| `--packages a,b` | comma list | none | Extra packages on top of minimal (names are per-OS: apt/dnf/apk/pacman/nixpkgs/pkgsrc/OpenBSD/Slackware/zypper/emerge) |
 | `--timezone ZONE` | zoneinfo name | `Europe/London` | Installed system timezone |
 | `--keymap MAP` | `gb` `us` `de` ... | `gb` | Console keyboard map (`gb` maps to `uk` on Arch/NixOS/NetBSD/OpenBSD/Slackware, `en-gb` on Proxmox) |
 | `--locale LOC` | `en_GB.UTF-8` style | `en_GB.UTF-8` | Installed system locale (Alpine/NetBSD/OpenBSD: `LANG` only, limited) |
@@ -223,6 +224,9 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh alpine --user alice --install
 # Debian 12 i386 / 13 amd64
 sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch i386 --release 12 --install
 sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch amd64 --install
+
+# Debian+KVM host template (amd64, VT-x/AMD-V; libvirt NAT autostart)
+sudo PXE_PASSWORD='yourpass' ./switch.sh debian-kvm --user alice --install
 
 # Ubuntu 26.04 amd64
 sudo PXE_PASSWORD='yourpass' ./switch.sh ubuntu --user alice --arch amd64 --install
@@ -291,7 +295,7 @@ until you switch back to probe manually.
    answer file / install script) with your user, hash, hostname, and
    network choices, and serves them via TFTP + HTTP (port 8080;
    OpenBSD uses port 80 because its autoinstall hardcodes it).
-3. The target PXE-boots. For the twelve proxyDHCP OSes, dnsmasq matches
+3. The target PXE-boots. For the thirteen proxyDHCP OSes, dnsmasq matches
    the client architecture and chainloads iPXE — `undionly.kpxe` for
    BIOS, `ipxe.efi` for UEFI — and iPXE fetches the installer kernel
    and answers over HTTP. For NetBSD/OpenBSD, dnsmasq answers DHCP
@@ -335,8 +339,10 @@ the target in the mode you want and leave `auto`.
   `@core` + `openssh-server` + `sudo`; Alpine base sys install +
   openssh; NixOS base config + openssh, no extra packages; Slackware
   curated `a/` base + `ap/` sudo/slackpkg + `n/` networking/openssh.
-  Proxmox VE
-  is the exception — full hypervisor stack by design.
+  Proxmox VE is the exception — a full hypervisor stack by design.
+  `debian-kvm` is Debian minimal plus the KVM host packages
+  (`qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients
+  bridge-utils virtinst cpu-checker`); `--packages` appends on top.
 - **SSH access.** sshd installed and enabled at boot, password login
   for the admin user (plus your key if `--ssh-key` given), sudo/doas
   via the wheel group, and ssh explicitly allowed where a firewall is
@@ -345,7 +351,8 @@ the target in the mode you want and leave `auto`.
   IPv6 autoconfig (SLAAC/DHCPv6), DNS from DHCP — dhcpcd on
   NetBSD/Arch/NixOS, `hostname.<if>` dhcp+autoconf on OpenBSD, ifupdown
   on Alpine/Debian, netplan/networkd on Ubuntu, NetworkManager on
-  Fedora/Rocky/Alma/CentOS, rc.inet1/dhcpcd on Slackware. `--ip` swaps DHCPv4 for a static address
+  Fedora/Rocky/Alma/CentOS, rc.inet1/dhcpcd on Slackware.
+  `--ip` swaps DHCPv4 for a static address
   (gateway/DNS from the detected route); IPv6 stays autoconf.
 - **Hostname and timezone.** OS name by default (`--hostname` to
   override; NetBSD defaults to none and takes it from DHCP; Proxmox
@@ -427,6 +434,15 @@ by the distro's shim.
   SELinux enforcing, root locked, admin in wheel. Rocky 10 and CentOS
   Stream 10 need x86-64-v3; Alma's standard build does not. Use
   `--release 9` for pre-v3 hardware.
+- **Debian+KVM** (`debian-kvm`) — a template on the Debian sub-kit,
+  not a separate installer: Debian 13 minimal + KVM/libvirt host
+  packages, admin user in `libvirt` + `kvm` groups, `libvirtd`
+  enabled, default NAT network autostart. amd64 only; the target CPU
+  needs VT-x/AMD-V enabled in firmware (verify with `kvm-ok` after
+  install). Nested virtualization and IOMMU are not enabled by
+  default. Hostname defaults to `debian-kvm`. All other options
+  (`--disk`, `--ip`, `--ssh-key`, `--swap`, `--filesystem`, ...) work
+  as for Debian.
 - **Proxmox VE** — the password becomes the **root** password (web UI
   on :8006 and SSH); `--user` is also created with sudo. The installer
   writes its DHCP lease out as static management config on `vmbr0`
@@ -551,6 +567,7 @@ pxe-os-switch/
 ├── netbsd/              # one folder per OS, each with:
 ├── alpine/              #   README.md       per-OS notes and caveats
 ├── debian/              #   config.env      defaults (release, timezone, ...)
+│                        #   (debian-kvm template reuses this folder)
 ├── ubuntu/              #   setup-server.sh renders + installs server config
 ├── arch/                #   templates/      dnsmasq / iPXE / answer templates
 ├── fedora/              #   *-pxe-watcher.sh (some OSes) install-state watcher

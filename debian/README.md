@@ -50,3 +50,18 @@ Firmware: `--firmware bios|uefi` via switch.sh (amd64 only for uefi) preseeds
 msdos+grub-pc or gpt+ESP+grub-efi; auto lets the installer detect. i386 BIOS only.
 
 SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).
+
+## debian-kvm template
+
+`../switch.sh debian-kvm --user alice --install` reuses this sub-kit
+with `KVM_TEMPLATE=1`: Debian 13 amd64 minimal plus
+`qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients
+bridge-utils virtinst cpu-checker` (`qemu-kvm` is only a virtual
+package provided by `qemu-system-x86`), admin user in `libvirt`+`kvm`
+groups, `libvirtd` enabled, default NAT network autostart
+(`virsh net-autostart default`, symlink fallback in the installer
+chroot). Hostname defaults to `debian-kvm`. amd64 only — the target
+needs VT-x/AMD-V enabled in firmware; check with `kvm-ok` and
+`virsh net-list --all` after install. Nested virtualization and
+IOMMU are not enabled by default. `--packages` appends on top; all
+other switch options behave as for plain Debian.

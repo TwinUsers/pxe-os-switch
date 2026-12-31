@@ -9,7 +9,7 @@
 #                          [--packages a,b] [--timezone ZONE] [--keymap MAP]
 #                          [--locale LOC] [--domain NAME] [--swap SIZE|none]
 #                          [--filesystem ext4|xfs|btrfs]
-#   os: netbsd | alpine | debian | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos | slackware | opensuse
+#   os: netbsd | alpine | debian | debian-kvm | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos | slackware | opensuse
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk.
 #     By default the install is armed: the installer notifies the
@@ -76,8 +76,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
-case "$os" in netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware|opensuse) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware|opensuse --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install] [--keep-installing]" >&2; exit 1;;
+case "$os" in netbsd|alpine|debian|debian-kvm|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware|opensuse) ;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|debian-kvm|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware|opensuse --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install] [--keep-installing]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -108,7 +108,7 @@ if [ "$ssh_password_auth" = no ] && [ -z "$ssh_pubkey" ]; then
   echo "--ssh-password-auth no requires --ssh-key (refusing to lock you out)" >&2; exit 1
 fi
 
-{ [ "$os" = alpine ] || [ "$os" = ubuntu ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ] || [ "$os" = slackware ] || [ "$os" = opensuse ]; } && [ $arch_set = 0 ] && arch=amd64
+{ [ "$os" = alpine ] || [ "$os" = ubuntu ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ] || [ "$os" = slackware ] || [ "$os" = opensuse ] || [ "$os" = debian-kvm ]; } && [ $arch_set = 0 ] && arch=amd64
 # Arch availability per OS.
 case "$os:$arch" in
   proxmox:i386)
@@ -123,6 +123,8 @@ case "$os:$arch" in
     echo "NixOS dropped i686; use --arch amd64" >&2; exit 1;;
   ubuntu:i386)
     echo "Ubuntu dropped i386 after 18.04; use --arch amd64" >&2; exit 1;;
+  debian-kvm:i386)
+    echo "debian-kvm is amd64 only (KVM host needs a 64-bit CPU with VT-x/AMD-V); use --arch amd64" >&2; exit 1;;
   opensuse:i386)
     echo "openSUSE Leap is amd64 only here (Tumbleweed i586 exists but is not served); use --arch amd64" >&2; exit 1;;
 esac
@@ -134,7 +136,7 @@ case "$os" in
   netbsd|openbsd)
     [ "$firmware" = uefi ] && fw_refuse "BIOS only (pxeboot + MBR install, both arches; UEFI PXE autoinstall is unverified here); boot the target in BIOS/CSM mode"
     ;;
-  alpine|debian|slackware)
+  alpine|debian|debian-kvm|slackware)
     if [ "$arch" = i386 ] && [ "$firmware" = uefi ]; then
       fw_refuse "i386 is BIOS only here (UEFI chainload is x86_64 iPXE); --firmware uefi not supported"
     fi
@@ -152,7 +154,7 @@ esac
 # Default releases; --release overrides.
 case "$os:$arch" in
   netbsd:*)  def=11.1;;   alpine:amd64) def=3.25.1;;  alpine:i386) def=3.18.12;;
-  debian:i386) def=12;;   debian:amd64) def=13;;
+  debian:i386) def=12;;   debian:amd64) def=13;;   debian-kvm:*) def=13;;
   ubuntu:*)  def=26.04;;  arch:*) def=latest;;  fedora:*) def=45;;  rocky:*) def=10;;  alma:*) def=10;;  proxmox:*) def=9.3;;  openbsd:*) def=8.0;;  nixos:*) def=26.11;;  centos:*) def=10;;  slackware:*) def=15.0;;  opensuse:*) def=16.1;;
 esac
 release=${release:-$def}
@@ -171,7 +173,7 @@ hash_sha512='' hash_bcrypt=''
 if [ -n "$password" ]; then
   hash_sha512=$(printf %s "$password" | openssl passwd -6 -stdin) || {
     echo "openssl passwd -6 failed; cannot hash password" >&2; exit 1; }
-  if [ "$os" = netbsd ] || [ "$os" = openbsd ]; then
+  if [ "$os" = netbsd ] || [ "$os" = openbsd ] || [ "$os" = ]; then
     # NetBSD/OpenBSD want bcrypt. python3 crypt (blowfish), else htpasswd.
     hash_bcrypt=$(PXE_PW=$password python3 -c '
 import crypt, os, sys
@@ -385,12 +387,16 @@ done
 # without mutating kit files or deleting served answers. In probe mode
 # setups redact the password hash in served configs.
 
+# debian-kvm is a template on the debian sub-kit: same setup and
+# templates, KVM_TEMPLATE=1 adds the KVM/libvirt packages and config.
+setup_os=$os; kvm_template=0
+if [ "$os" = debian-kvm ]; then setup_os=debian; kvm_template=1; fi
 echo "==> Setting up $os/$arch release $release PXE server (install=$install, user=$admin_user, firmware=$firmware${target_disk:+, disk=$target_disk})"
-if ! ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME=$hostname PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
+if ! KVM_TEMPLATE=$kvm_template ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME=$hostname PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
   PXE_PREFIXLEN=$pxe_prefixlen PXE_NETMASK=$pxe_netmask PXE_SUBNET=$pxe_subnet TARGET_DISK=$target_disk \
   ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 FIRMWARE=$firmware \
   PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth TARGET_IP_STATIC=$target_ip_static TARGET_PREFIXLEN=$target_prefixlen TARGET_NETMASK=$target_netmask \
-  EXTRA_PACKAGES=$extra_packages TIMEZONE=$opt_timezone KEYMAP=$opt_keymap LOCALE=$opt_locale DOMAIN=$opt_domain SWAP_SIZE=$swap_size FILESYSTEM=$opt_filesystem PXE_DONE_URL="$pxe_done_url" bash "./$os/setup-server.sh"; then
+  EXTRA_PACKAGES=$extra_packages TIMEZONE=$opt_timezone KEYMAP=$opt_keymap LOCALE=$opt_locale DOMAIN=$opt_domain SWAP_SIZE=$swap_size FILESYSTEM=$opt_filesystem PXE_DONE_URL="$pxe_done_url" bash "./$setup_os/setup-server.sh"; then
   restore_snapshot
   echo "switch to $os failed; previous PXE state restored" >&2
   exit 1
@@ -423,6 +429,7 @@ if [ $armed = 1 ]; then
       printf 'DOMAIN=%q\n' "$opt_domain"
       printf 'SWAP_SIZE=%q\n' "$swap_size"
       printf 'FILESYSTEM=%q\n' "$opt_filesystem"
+      printf 'KVM_TEMPLATE=%q\n' "$kvm_template"
       printf 'SSH_PUBKEY=%q\n' "$ssh_pubkey"
       printf 'SSH_PASSWORD_AUTH=%q\n' "$ssh_password_auth"
       printf 'PXE_IP=%q\n' "$server_ip"
@@ -480,6 +487,7 @@ case "$os" in
   netbsd) echo "Target: PXE -> sysinst -> Utility -> Run /bin/sh -> dhcpcd <iface>; ftp http://$server_ip:8080/i.sh; sh i.sh";;
   alpine) echo "Target: PXE -> iPXE menu auto-starts Alpine $release/$arch installer after 10s.";;
   debian) echo "Target: PXE -> iPXE -> Debian $release installer.";;
+  debian-kvm) echo "Target: PXE -> iPXE -> Debian $release installer + KVM/libvirt (needs VT-x/AMD-V enabled in firmware; check with kvm-ok after install).";;
   ubuntu) echo "Target: PXE -> iPXE -> Ubuntu $release installer (needs 2GB+ RAM, fetches ISO).";;
   arch) echo "Target: PXE -> iPXE -> Arch live env ($release); install script auto-runs only with --install.";;
   fedora) echo "Target: PXE -> iPXE -> Fedora $release Anaconda (needs 2GB+ RAM, packages from Fedora mirror).";;

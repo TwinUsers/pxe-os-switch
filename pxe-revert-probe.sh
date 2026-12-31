@@ -30,18 +30,21 @@ TARGET_IP_STATIC='' TARGET_PREFIXLEN='' TARGET_NETMASK='' FIRMWARE=''
 TARGET_DISK='' EXTRA_PACKAGES='' TIMEZONE='' KEYMAP='' LOCALE='' DOMAIN=''
 SWAP_SIZE='' FILESYSTEM='' SSH_PUBKEY='' SSH_PASSWORD_AUTH=''
 PXE_IP='' PXE_INTERFACE='' GATEWAY_IP='' PXE_PREFIXLEN='' PXE_NETMASK=''
-PXE_SUBNET='' PASSWORD_HASH_SHA512='' PASSWORD_HASH_BCRYPT='' KIT_DIR=''
+PXE_SUBNET='' PASSWORD_HASH_SHA512='' PASSWORD_HASH_BCRYPT='' KIT_DIR='' KVM_TEMPLATE=''
 # shellcheck disable=SC1090
 . "$state_file"
 
-if [ -z "$OS" ] || [ -z "$KIT_DIR" ] || [ ! -f "$KIT_DIR/$OS/setup-server.sh" ]; then
+# debian-kvm is a template on the debian sub-kit (no own directory).
+setup_os=$OS
+[ "$OS" = debian-kvm ] && setup_os=debian
+if [ -z "$OS" ] || [ -z "$KIT_DIR" ] || [ ! -f "$KIT_DIR/$setup_os/setup-server.sh" ]; then
     echo "pxe-revert-probe: bad state (OS='$OS' KIT_DIR='$KIT_DIR'); keeping state/token, PXE left as-is" >&2
     exit 1
 fi
 
 echo "pxe-revert-probe: install complete; reverting $OS PXE to probe (ALLOW_INSTALL=0)"
 # shellcheck disable=SC2097,SC2098 # DNS_IP is the gateway by design
-if ALLOW_INSTALL=0 PXE_DONE_URL='' \
+if ALLOW_INSTALL=0 PXE_DONE_URL='' KVM_TEMPLATE="$KVM_TEMPLATE" \
     ARCH="$ARCH" RELEASE="$RELEASE" ADMIN_USER="$ADMIN_USER" \
     HOSTNAME="$HOSTNAME" TARGET_MAC="$TARGET_MAC" \
     TARGET_IP_STATIC="$TARGET_IP_STATIC" \
@@ -57,7 +60,7 @@ if ALLOW_INSTALL=0 PXE_DONE_URL='' \
     PXE_SUBNET="$PXE_SUBNET" \
     PASSWORD_HASH_SHA512="$PASSWORD_HASH_SHA512" \
     PASSWORD_HASH_BCRYPT="$PASSWORD_HASH_BCRYPT" \
-    bash "$KIT_DIR/$OS/setup-server.sh"; then
+    bash "$KIT_DIR/$setup_os/setup-server.sh"; then
     rm -f "$token_file" "$state_file"
     echo "pxe-revert-probe: PXE reverted to probe ($OS); disarming pxe-probe-watcher"
     # Last: this stops the watcher unit this process runs under

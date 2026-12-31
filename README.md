@@ -46,20 +46,18 @@ or server IP. You supply the admin user and password on every run.
 |---|---|---|---|---|---|
 | NetBSD | 11.1 | 11.1 | i386 11.1 | pxeboot + TFTP kernel, sysinst script | Needs `--mac`, BIOS only |
 | Alpine | 3.18.12 (EOL) | 3.25.1 | amd64 3.25.1 | iPXE + answer file, GRUB | i386 pinned to 3.18: newer needs SSE2 |
-| Debian | 12 bookworm | 13 trixie | i386 12 | iPXE + preseed | 12 is the last i386 release |
-| Ubuntu | dropped after 18.04 | 24.04 LTS | amd64* 24.04 | iPXE + autoinstall | Needs 2 GB+ RAM, fetches ISO |
+| Debian | 12 bookworm | 13 trixie (13.8) | i386 12 | iPXE + preseed | 12 is the last i386 release |
+| Ubuntu | dropped after 18.04 | 26.04 LTS | amd64 26.04 | iPXE + autoinstall | Needs 2 GB+ RAM, fetches ISO |
 | Arch | dropped 2017 | latest (rolling) | amd64 latest | iPXE + archiso script | Needs internet + 2 GB+ RAM |
 | Fedora | dropped after 30 | 45 | amd64 45 | iPXE + kickstart | Anaconda, 2 GB+ RAM |
 | Proxmox VE | — | 9.3 | amd64 9.3 | iPXE + answer.toml | Full hypervisor stack, 4 GB+ RAM |
-| Rocky | dropped | 10 (9/8 avail.) | amd64 10 | iPXE + kickstart | 10 needs x86-64-v3 |
-| AlmaLinux | dropped | 10 (9/8 avail.) | amd64 10 | iPXE + kickstart | Standard x86_64 build |
+| Rocky | dropped | 10.3 (9/8 avail.) | amd64 10 | iPXE + kickstart | 10 needs x86-64-v3 |
+| AlmaLinux | dropped | 10.3 (9/8 avail.) | amd64 10 | iPXE + kickstart | Standard x86_64 build |
 | CentOS Stream | dropped | 10 (9 avail.) | amd64 10 | iPXE + kickstart | 10 needs x86-64-v3 |
 | OpenBSD | 8.0 | 8.0 | amd64 8.0 | pxeboot + autoinstall | Needs `--mac`, BIOS only, HTTP port 80 |
 | NixOS | dropped | 26.11 | amd64 26.11 | iPXE + netboot script | One manual `curl` step on target |
 | Slackware | 15.0 (i586) | 15.0 | amd64 15.0 | iPXE + installer initrd script | i586: no SSE2 needed; packages from mirror |
 
-\* Ubuntu's default arch is not forced to amd64 in `switch.sh`, so pass
-`--arch amd64` explicitly (i386 is refused with a clear message).
 NetBSD and Debian default to i386, which suits old 32-bit hardware;
 everything else defaults to amd64. Unsupported arch/firmware
 combinations refuse before anything on the server is touched.
@@ -205,7 +203,7 @@ On NVMe/virtio targets pass `--disk nvme0n1` / `--disk vda`.
 
 `--release` accepts the versions each sub-kit supports, e.g. NetBSD
 `11.1`/`10.1`, Debian `12`/`13` or `bookworm`/`trixie`, Ubuntu
-`24.04`/`22.04`, Fedora `45`/`44`, Rocky/Alma `10`/`9`/`8`, CentOS
+`26.04`/`24.04`, Fedora `45`/`44`, Rocky/Alma `10`/`9`/`8`, CentOS
 Stream `10`/`9`, Proxmox `9.3`/`9.2`, NixOS `26.11`/`26.05`/`unstable`,
 Arch `latest`, Slackware `15.0`/`current`.
 
@@ -224,7 +222,7 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh alpine --user alice --install
 sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch i386 --release 12 --install
 sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch amd64 --install
 
-# Ubuntu 24.04 amd64
+# Ubuntu 26.04 amd64
 sudo PXE_PASSWORD='yourpass' ./switch.sh ubuntu --user alice --arch amd64 --install
 
 # Arch (latest)

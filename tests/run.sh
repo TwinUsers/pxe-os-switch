@@ -66,65 +66,65 @@ refuse() { # refuse NAME EXPECTED_SUBSTRING COMMAND...
     fi
 }
 refuse "unknown OS" "usage:" \
-    env PXE_PASSWORD=testpass ./switch.sh plan9 --user alice
+    env PXE_PASSWORD=testpass bash ./switch.sh plan9 --user alice
 refuse "missing --user" "--user NAME is required" \
-    env PXE_PASSWORD=testpass ./switch.sh debian
+    env PXE_PASSWORD=testpass bash ./switch.sh debian
 refuse "missing password" "password required" \
-    env -u PXE_PASSWORD ./switch.sh debian --user alice
+    env -u PXE_PASSWORD bash ./switch.sh debian --user alice
 refuse "bad hostname" "--hostname must be a DNS label" \
-    env PXE_PASSWORD=testpass ./switch.sh debian --user alice --hostname 'Bad_Host!'
+    env PXE_PASSWORD=testpass bash ./switch.sh debian --user alice --hostname 'Bad_Host!'
 refuse "bad --ip" "--ip octet out of range" \
-    env PXE_PASSWORD=testpass ./switch.sh debian --user alice --ip 999.1.1.1
+    env PXE_PASSWORD=testpass bash ./switch.sh debian --user alice --ip 999.1.1.1
 refuse "bad --ip prefix" "--ip prefix must be 8-30" \
-    env PXE_PASSWORD=testpass ./switch.sh debian --user alice --ip 192.0.2.50/99
+    env PXE_PASSWORD=testpass bash ./switch.sh debian --user alice --ip 192.0.2.50/99
 refuse "--ssh-password-auth no without key" "requires --ssh-key" \
-    env PXE_PASSWORD=testpass ./switch.sh debian --user alice --ssh-password-auth no
+    env PXE_PASSWORD=testpass bash ./switch.sh debian --user alice --ssh-password-auth no
 refuse "ubuntu --arch i386" "Ubuntu dropped i386" \
-    env PXE_PASSWORD=testpass ./switch.sh ubuntu --user alice --arch i386
+    env PXE_PASSWORD=testpass bash ./switch.sh ubuntu --user alice --arch i386
 refuse "netbsd --firmware uefi" "BIOS only" \
-    env PXE_PASSWORD=testpass ./switch.sh netbsd --user alice --firmware uefi
+    env PXE_PASSWORD=testpass bash ./switch.sh netbsd --user alice --firmware uefi
 refuse "openbsd without --mac" "needs --mac" \
-    env PXE_PASSWORD=testpass ./switch.sh openbsd --user alice
-    env PXE_PASSWORD=testpass ./switch.sh --user alice
-    env PXE_PASSWORD=testpass ./switch.sh --user alice --mac aa:bb:cc:dd:ee:ff --arch i386
-    env PXE_PASSWORD=testpass ./switch.sh --user alice --mac aa:bb:cc:dd:ee:ff --firmware uefi
-    env PXE_PASSWORD=x ./switch.sh debian --user alice --disk ../sda
+    env PXE_PASSWORD=testpass bash ./switch.sh openbsd --user alice
+    env PXE_PASSWORD=testpass bash ./switch.sh --user alice
+    env PXE_PASSWORD=testpass bash ./switch.sh --user alice --mac aa:bb:cc:dd:ee:ff --arch i386
+    env PXE_PASSWORD=testpass bash ./switch.sh --user alice --mac aa:bb:cc:dd:ee:ff --firmware uefi
+    env PXE_PASSWORD=x bash ./switch.sh debian --user alice --disk ../sda
 refuse "bad --disk for netbsd" "--disk for netbsd must be a native disk name" \
-    env PXE_PASSWORD=x ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:ee:ff --disk sda
+    env PXE_PASSWORD=x bash ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:ee:ff --disk sda
 refuse "bad --packages" "--packages must be a comma list" \
-    env PXE_PASSWORD='x' ./switch.sh debian --user alice --packages 'htop;rm'
+    env PXE_PASSWORD='x' bash ./switch.sh debian --user alice --packages 'htop;rm'
 refuse "bad --timezone" "--timezone" \
-    env PXE_PASSWORD='x' ./switch.sh debian --user alice --timezone Nowhere/Nope
+    env PXE_PASSWORD='x' bash ./switch.sh debian --user alice --timezone Nowhere/Nope
 refuse "bad --keymap" "--keymap must look like" \
-    env PXE_PASSWORD='x' ./switch.sh debian --user alice --keymap 'GB!'
+    env PXE_PASSWORD='x' bash ./switch.sh debian --user alice --keymap 'GB!'
 refuse "bad --locale" "--locale must look like" \
-    env PXE_PASSWORD='x' ./switch.sh debian --user alice --locale english
+    env PXE_PASSWORD='x' bash ./switch.sh debian --user alice --locale english
 refuse "bad --domain" "--domain must be a DNS domain" \
-    env PXE_PASSWORD='x' ./switch.sh debian --user alice --domain 'a..b'
+    env PXE_PASSWORD='x' bash ./switch.sh debian --user alice --domain 'a..b'
 refuse "bad --swap" "--swap must be a size" \
-    env PXE_PASSWORD='x' ./switch.sh debian --user alice --swap 3X
+    env PXE_PASSWORD='x' bash ./switch.sh debian --user alice --swap 3X
 refuse "bad --filesystem" "--filesystem must be ext4, xfs or btrfs" \
-    env PXE_PASSWORD='x' ./switch.sh debian --user alice --filesystem zfs
+    env PXE_PASSWORD='x' bash ./switch.sh debian --user alice --filesystem zfs
 refuse "netbsd --filesystem xfs" "NetBSD root is FFS only" \
-    env PXE_PASSWORD='x' ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:ee:ff --filesystem xfs
+    env PXE_PASSWORD='x' bash ./switch.sh netbsd --user alice --mac aa:bb:cc:dd:ee:ff --filesystem xfs
 refuse "openbsd --filesystem btrfs" "OpenBSD root is FFS/UFS only" \
-    env PXE_PASSWORD='x' ./switch.sh openbsd --user alice --mac aa:bb:cc:dd:ee:ff --filesystem btrfs
-    env PXE_PASSWORD='x' ./switch.sh --user alice --mac aa:bb:cc:dd:ee:ff --filesystem xfs
-    env PXE_PASSWORD='x' ./switch.sh alpine --user alice --filesystem xfs
+    env PXE_PASSWORD='x' bash ./switch.sh openbsd --user alice --mac aa:bb:cc:dd:ee:ff --filesystem btrfs
+    env PXE_PASSWORD='x' bash ./switch.sh --user alice --mac aa:bb:cc:dd:ee:ff --filesystem xfs
+    env PXE_PASSWORD='x' bash ./switch.sh alpine --user alice --filesystem xfs
 refuse "ubuntu --filesystem xfs" "Ubuntu autoinstall direct layout is ext4 only" \
-    env PXE_PASSWORD='x' ./switch.sh ubuntu --user alice --filesystem xfs
+    env PXE_PASSWORD='x' bash ./switch.sh ubuntu --user alice --filesystem xfs
 refuse "rocky --filesystem btrfs" "no btrfs support" \
-    env PXE_PASSWORD='x' ./switch.sh rocky --user alice --filesystem btrfs
+    env PXE_PASSWORD='x' bash ./switch.sh rocky --user alice --filesystem btrfs
 refuse "slackware i386 --firmware uefi" "i386 is BIOS only" \
-    env PXE_PASSWORD=testpass ./switch.sh slackware --user alice --arch i386 --firmware uefi
+    env PXE_PASSWORD=testpass bash ./switch.sh slackware --user alice --arch i386 --firmware uefi
 refuse "unknown option" "unknown option" \
-    env PXE_PASSWORD=testpass ./switch.sh debian --user alice --frobnicate
+    env PXE_PASSWORD=testpass bash ./switch.sh debian --user alice --frobnicate
 # --keep-installing must be a known option: with --user missing it refuses
 # for the user, not as an unknown option (and likewise for the password).
 refuse "--keep-installing known (missing --user)" "--user NAME is required" \
-    env PXE_PASSWORD=testpass ./switch.sh debian --install --keep-installing
+    env PXE_PASSWORD=testpass bash ./switch.sh debian --install --keep-installing
 refuse "--keep-installing known (missing password)" "password required" \
-    env -u PXE_PASSWORD ./switch.sh debian --user alice --install --keep-installing
+    env -u PXE_PASSWORD bash ./switch.sh debian --user alice --install --keep-installing
 
 echo "== template placeholder audit + README checks"
 if python3 - <<'PY'

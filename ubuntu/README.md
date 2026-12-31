@@ -1,7 +1,7 @@
-# Ubuntu 24.04 PXE autoinstall (amd64 only)
+# Ubuntu 26.04 PXE autoinstall (amd64 only)
 
 **amd64 only.** Ubuntu dropped i386 after 18.04, so there is no i386
-netboot/autoinstall for 24.04 — `ARCH=i386` makes setup refuse with that
+netboot/autoinstall for 26.04 — `ARCH=i386` makes setup refuse with that
 message. The target (old 32-bit CPU, 32-bit) **cannot run this**; use it on a
 64-bit machine. For the target use the NetBSD or Alpine kits.
 
@@ -10,10 +10,10 @@ How it works:
 1. `dnsmasq` proxyDHCP + TFTP on the Debian server :
    router keeps handing out IPs, dnsmasq adds PXE info and serves iPXE
    (`undionly.kpxe` BIOS / `ipxe.efi` UEFI).
-2. iPXE fetches `boot.ipxe` over HTTP :8080, loads the Ubuntu 24.04
+2. iPXE fetches `boot.ipxe` over HTTP :8080, loads the Ubuntu 26.04
    netboot `linux` + `initrd` from nginx.
 3. Subiquity fetches the live-server ISO (`ISO_URL` in config.env,
-   currently ubuntu-24.04.5-live-server-amd64.iso — bump it when a newer
+   currently ubuntu-26.04.1-live-server-amd64.iso — bump it when a newer
    point release replaces it) and cloud-init `user-data`/`meta-data`
    from the same HTTP root (`ds=nocloud-net`).
 

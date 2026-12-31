@@ -151,7 +151,7 @@ esac
 case "$os:$arch" in
   netbsd:*)  def=11.1;;   alpine:amd64) def=3.25.1;;  alpine:i386) def=3.18.12;;
   debian:i386) def=12;;   debian:amd64) def=13;;
-  ubuntu:*)  def=24.04;;  arch:*) def=latest;;  fedora:*) def=45;;  rocky:*) def=10;;  alma:*) def=10;;  proxmox:*) def=9.3;;  openbsd:*) def=8.0;;  nixos:*) def=26.11;;  centos:*) def=10;;  slackware:*) def=15.0;;
+  ubuntu:*)  def=26.04;;  arch:*) def=latest;;  fedora:*) def=45;;  rocky:*) def=10;;  alma:*) def=10;;  proxmox:*) def=9.3;;  openbsd:*) def=8.0;;  nixos:*) def=26.11;;  centos:*) def=10;;  slackware:*) def=15.0;;
 esac
 release=${release:-$def}
 case "$release" in *[!A-Za-z0-9._-]*|'') echo "--release has invalid characters: $release" >&2; exit 1;; esac
@@ -384,7 +384,7 @@ if ! ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME
   PXE_PREFIXLEN=$pxe_prefixlen PXE_NETMASK=$pxe_netmask PXE_SUBNET=$pxe_subnet TARGET_DISK=$target_disk \
   ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 FIRMWARE=$firmware \
   PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth TARGET_IP_STATIC=$target_ip_static TARGET_PREFIXLEN=$target_prefixlen TARGET_NETMASK=$target_netmask \
-  EXTRA_PACKAGES=$extra_packages TIMEZONE=$opt_timezone KEYMAP=$opt_keymap LOCALE=$opt_locale DOMAIN=$opt_domain SWAP_SIZE=$swap_size FILESYSTEM=$opt_filesystem PXE_DONE_URL="$pxe_done_url" "./$os/setup-server.sh"; then
+  EXTRA_PACKAGES=$extra_packages TIMEZONE=$opt_timezone KEYMAP=$opt_keymap LOCALE=$opt_locale DOMAIN=$opt_domain SWAP_SIZE=$swap_size FILESYSTEM=$opt_filesystem PXE_DONE_URL="$pxe_done_url" bash "./$os/setup-server.sh"; then
   restore_snapshot
   echo "switch to $os failed; previous PXE state restored" >&2
   exit 1

@@ -97,7 +97,7 @@ fi
 if [ "$SSH_PASSWORD_AUTH" = yes ]; then SSH_ALLOW_PW=true; else SSH_ALLOW_PW=false; fi
 
 # RELEASE env (e.g. 22.04) overrides UBUNTU_VERSION; ISO name derived.
-case "${RELEASE:-$UBUNTU_VERSION}" in [0-9][0-9].[0-9][0-9]) ;; *) echo "ERROR: RELEASE must look like 24.04 (got: ${RELEASE:-})" >&2; exit 1;; esac
+case "${RELEASE:-$UBUNTU_VERSION}" in [0-9][0-9].[0-9][0-9]) ;; *) echo "ERROR: RELEASE must look like 26.04 (got: ${RELEASE:-})" >&2; exit 1;; esac
 if [ -n "${RELEASE:-}" ] && [ "$RELEASE" != "$UBUNTU_VERSION" ]; then
     UBUNTU_VERSION=$RELEASE
     ISO_URL="https://releases.ubuntu.com/${RELEASE}/ubuntu-${RELEASE}-live-server-amd64.iso"
@@ -146,7 +146,7 @@ unset _rest _pkg
 # Filesystem: the direct layout is ext4. xfs/btrfs would need a custom
 # curtin storage config, which cannot branch on boot firmware (ESP vs
 # bios_grub) the way the guided layout does, and the btrfs layout is
-# not in Ubuntu 24.04's subiquity; refuse rather than guess.
+# not in Ubuntu 26.04's subiquity; refuse rather than guess.
 case "$FILESYSTEM" in
     ''|ext4) ;;
     *) die "FILESYSTEM=$FILESYSTEM not supported for ubuntu (direct layout is ext4; xfs/btrfs need a custom storage config that cannot follow boot firmware) - use ext4 or leave unset" ;;
@@ -172,7 +172,7 @@ unset _rest _pkg
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
 case "$ARCH" in
     amd64) ;;
-    i386) die "Ubuntu dropped i386 after 18.04; no i386 netboot/autoinstall exists for 24.04. Use ARCH=amd64 (needs a 64-bit CPU - the target old 32-bit CPU cannot run this)." ;;
+    i386) die "Ubuntu dropped i386 after 18.04; no i386 netboot/autoinstall exists for 26.04. Use ARCH=amd64 (needs a 64-bit CPU - the target old 32-bit CPU cannot run this)." ;;
     *) die "unsupported ARCH=$ARCH (only amd64)" ;;
 esac
 case "$ALLOW_INSTALL" in 0|1) ;; *) die "ALLOW_INSTALL must be 0 or 1" ;; esac

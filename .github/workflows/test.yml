@@ -56,7 +56,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="${GITHUB_SHA::7}"
+          tag="pxe-os-switch-${GITHUB_SHA::7}"
           # Keep only the newest release: delete previous ones and their tags.
           for old in $(gh release list --limit 100 --json tagName --jq '.[].tagName'); do
             [ "$old" = "$tag" ] && continue
@@ -70,5 +70,5 @@ jobs:
           gh release create "$tag" \
             /tmp/pxe-os-switch.tar.gz \
             /tmp/pxe-os-switch.tar.gz.sha256 \
-            --title "pxe-os-switch $tag" \
+            --title "$tag" \
             --notes "Latest release from commit $GITHUB_SHA. Verify with: sha256sum -c pxe-os-switch.tar.gz.sha256"

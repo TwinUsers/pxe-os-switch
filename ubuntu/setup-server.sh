@@ -6,6 +6,13 @@
 #     instead of the password hash)
 #   ALLOW_INSTALL=1 autoinstall, ERASES the target disk (TARGET_DISK
 #     from switch.sh --disk; empty = subiquity default, no match)
+#   KVM_TEMPLATE=1 (switch.sh ubuntu-kvm): same install plus KVM host
+#     packages (qemu-system-x86, libvirt, virtinst, ...), admin user
+#     in libvirt+kvm groups, libvirtd enabled, default NAT network
+#     autostart. Target needs VT-x/AMD-V in firmware.
+#   LAMP_TEMPLATE=1 (switch.sh ubuntu-lamp): same install plus
+#     apache2, mariadb-server, php, php-mysql, libapache2-mod-php;
+#     apache2+mariadb enabled, web root /var/www/html.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # Env overrides config.env for these two.
@@ -16,6 +23,8 @@ ADMIN_USER_ENV=${ADMIN_USER:-}
 PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOSTNAME:-}
 PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
 TARGET_DISK_ENV=${TARGET_DISK:-}
+KVM_TEMPLATE=${KVM_TEMPLATE:-0}
+LAMP_TEMPLATE=${LAMP_TEMPLATE:-0}
 EXTRA_PACKAGES_ENV=${EXTRA_PACKAGES:-}; TIMEZONE_ENV=${TIMEZONE:-}; KEYMAP_ENV=${KEYMAP:-}
 LOCALE_ENV=${LOCALE:-}; DOMAIN_ENV=${DOMAIN:-}; SWAP_SIZE_ENV=${SWAP_SIZE:-}; FILESYSTEM_ENV=${FILESYSTEM:-}
 . "$script_dir/config.env"
@@ -24,6 +33,12 @@ PXE_IP=${PXE_IP_ENV:-${PXE_IP:-}}
 PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 # --hostname (env) wins over config.env default.
 [ -n "$HOSTNAME_ENV" ] && HOSTNAME=$HOSTNAME_ENV
+case "$KVM_TEMPLATE" in 0|1) ;; *) echo "ERROR: KVM_TEMPLATE must be 0 or 1" >&2; exit 1;; esac
+case "$LAMP_TEMPLATE" in 0|1) ;; *) echo "ERROR: LAMP_TEMPLATE must be 0 or 1" >&2; exit 1;; esac
+if [ "$KVM_TEMPLATE" = 1 ] && [ "$LAMP_TEMPLATE" = 1 ]; then echo "ERROR: KVM_TEMPLATE and LAMP_TEMPLATE are mutually exclusive" >&2; exit 1; fi
+# Template default hostnames (explicit --hostname still wins).
+if [ "$KVM_TEMPLATE" = 1 ] && [ -z "$HOSTNAME_ENV" ]; then HOSTNAME=ubuntu-kvm; fi
+if [ "$LAMP_TEMPLATE" = 1 ] && [ -z "$HOSTNAME_ENV" ]; then HOSTNAME=ubuntu-lamp; fi
 # Detected LAN prefix from switch.sh env wins over config.env's baked
 # PXE_NETMASK=255.255.255.0 and over any /24 subnet derivation.
 [ -n "$PXE_NETMASK_ENV" ] && PXE_NETMASK=$PXE_NETMASK_ENV
@@ -167,6 +182,25 @@ while [ -n "$_rest" ]; do
     EXTRA_PACKAGES_YAML="${EXTRA_PACKAGES_YAML:+$EXTRA_PACKAGES_YAML\\n}    - $_pkg"
 done
 unset _rest _pkg
+# Template packages as YAML list items (same literal-\n trick).
+# KVM host packages (Ubuntu 26.04 names; qemu-kvm is only a virtual
+# package there with no installation candidate). --packages appends.
+KVM_PACKAGES_YAML=
+if [ "$KVM_TEMPLATE" = 1 ]; then
+    for _pkg in qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst cpu-checker; do
+        KVM_PACKAGES_YAML="${KVM_PACKAGES_YAML:+$KVM_PACKAGES_YAML\\n}    - $_pkg"
+    done
+    unset _pkg
+fi
+# LAMP packages (Ubuntu 26.04 names; php/libapache2-mod-php/php-mysql
+# are version-tracking metapackages: PHP 8.5 on 26.04).
+LAMP_PACKAGES_YAML=
+if [ "$LAMP_TEMPLATE" = 1 ]; then
+    for _pkg in apache2 mariadb-server php php-mysql libapache2-mod-php; do
+        LAMP_PACKAGES_YAML="${LAMP_PACKAGES_YAML:+$LAMP_PACKAGES_YAML\\n}    - $_pkg"
+    done
+    unset _pkg
+fi
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo: sudo ./setup-server.sh"
 command -v apt-get >/dev/null || die "Debian/Ubuntu only"
@@ -271,6 +305,8 @@ render() {
         -e "s|__KEYMAP__|$(sed_escape "$KEYMAP")|g" \
         -e "s|__DOMAIN__|$(sed_escape "$DOMAIN")|g" \
         -e "s|__SWAP_SIZE_VALUE__|$(sed_escape "$SWAP_SIZE_VALUE")|g" \
+        -e "s|__KVM_PACKAGES_YAML__|$KVM_PACKAGES_YAML|g" \
+        -e "s|__LAMP_PACKAGES_YAML__|$LAMP_PACKAGES_YAML|g" \
         -e "s|__EXTRA_PACKAGES_YAML__|$EXTRA_PACKAGES_YAML|g" \
         "$1" | { if [ -n "$SSH_PUBKEY" ]; then sed 's| *__SSH_KEY_LINE__||g'; else sed '/__SSH_KEY_LINE__/d'; fi; } \
              | { if [ -n "$TARGET_IP_STATIC" ]; then sed -e 's| *__STATIC_LINE__||g' -e '/__DHCP_LINE__/d'; else sed -e 's| *__DHCP_LINE__||g' -e '/__STATIC_LINE__/d'; fi; } \
@@ -278,7 +314,10 @@ render() {
              | { if [ -n "$TARGET_DISK" ]; then sed 's| *__DISK_LINE__||g'; else sed '/__DISK_LINE__/d'; fi; } \
              | { if [ -n "$SWAP_SIZE" ]; then sed 's| *__SWAP_LINE__||g'; else sed '/__SWAP_LINE__/d'; fi; } \
              | { if [ -n "$EXTRA_PACKAGES" ]; then sed 's| *__EXTRA_PACKAGES_LINE__||g'; else sed '/__EXTRA_PACKAGES_LINE__/d'; fi; } \
-             | { if [ -n "$PXE_DONE_URL" ]; then sed 's| *__PXE_DONE_LINE__||g'; else sed '/__PXE_DONE_LINE__/d'; fi; } > "$2"
+             | { if [ "$KVM_TEMPLATE" = 1 ]; then sed 's| *__KVM_LINE__||g'; else sed '/__KVM_LINE__/d'; fi; } \
+             | { if [ "$LAMP_TEMPLATE" = 1 ]; then sed 's| *__LAMP_LINE__||g'; else sed '/__LAMP_LINE__/d'; fi; } \
+             | { if [ -n "$PXE_DONE_URL" ]; then sed 's| *__PXE_DONE_LINE__||g'; else sed '/__PXE_DONE_LINE__/d'; fi; } \
+             | { if [ "$KVM_TEMPLATE" = 1 ] || [ "$LAMP_TEMPLATE" = 1 ] || [ -n "$PXE_DONE_URL" ]; then sed 's| *__LATE_COMMANDS_LINE__||g'; else sed '/__LATE_COMMANDS_LINE__/d'; fi; } > "$2"
 }
 
 log "Rendering configs, iPXE script and cloud-init data"
@@ -314,7 +353,7 @@ systemctl restart dnsmasq nginx
 
 cat <<EOF
 
-Ubuntu PXE server is up. ARCH=$ARCH ALLOW_INSTALL=$ALLOW_INSTALL
+Ubuntu PXE server is up. ARCH=$ARCH ALLOW_INSTALL=$ALLOW_INSTALL KVM_TEMPLATE=$KVM_TEMPLATE LAMP_TEMPLATE=$LAMP_TEMPLATE
 Watch progress: journalctl -u dnsmasq -f ; tail -f /var/log/nginx/access.log
 
 PXE-boot the amd64 target. iPXE loads the Ubuntu netboot kernel/initrd,
@@ -329,4 +368,14 @@ else
     echo "Probe mode: interactive installer, disk untouched until you confirm"
     echo "in the installer. For unattended erase-install rerun with:"
     echo "  sudo ALLOW_INSTALL=1 ADMIN_USER=alice PASSWORD_HASH_SHA512=<hash> ./setup-server.sh"
+fi
+
+if [ "$KVM_TEMPLATE" = 1 ]; then
+    echo "KVM host: libvirtd enabled, default NAT network autostart, $ADMIN_USER in libvirt+kvm groups."
+    echo "Needs VT-x/AMD-V enabled in target firmware - verify after install: kvm-ok; virsh net-list --all"
+    echo "Nested virtualization and IOMMU are NOT enabled by default (kernel cmdline / module options if you want them)."
+fi
+if [ "$LAMP_TEMPLATE" = 1 ]; then
+    echo "LAMP: apache2+mariadb enabled, web root /var/www/html (default page), PHP via mod_php."
+    echo "No firewall is configured: Apache listens on port 80; MariaDB binds localhost only by default (3306 not exposed). Run mariadb-secure-installation after first boot."
 fi

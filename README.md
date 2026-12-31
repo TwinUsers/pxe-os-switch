@@ -1,6 +1,6 @@
 # PXE OS Switch
 
-Install sixteen different operating systems over PXE from one small Debian
+Install eighteen different operating systems over PXE from one small Debian
 server — pick an OS, PXE-boot the target, get a minimal system with SSH.
 
 `switch.sh` points the server at one OS installer at a time. Switching
@@ -15,9 +15,10 @@ or server IP. You supply the admin user and password on every run.
 
 ## Features
 
-- **Sixteen OSes** from one server: NetBSD, Alpine, Debian, Debian+KVM
+- **Eighteen OSes** from one server: NetBSD, Alpine, Debian, Debian+KVM
   (`debian-kvm` template), Debian+LAMP (`debian-lamp` template),
-  Ubuntu, Arch, Fedora, Proxmox VE, Rocky,
+  Ubuntu, Ubuntu+KVM (`ubuntu-kvm` template), Ubuntu+LAMP
+  (`ubuntu-lamp` template), Arch, Fedora, Proxmox VE, Rocky,
   AlmaLinux, CentOS Stream, OpenBSD, NixOS, Slackware, openSUSE
 - **Probe / install modes** — probe boots the installer with the disk
   untouched; `--install` makes the next PXE boot erase and install
@@ -51,6 +52,8 @@ or server IP. You supply the admin user and password on every run.
 | Debian+KVM | — (amd64 only) | 13 trixie | amd64 13 | iPXE + preseed (debian template) | KVM/libvirt host; needs VT-x/AMD-V |
 | Debian+LAMP | 12 bookworm | 13 trixie | amd64 13 | iPXE + preseed (debian template) | Apache/MariaDB/PHP web server |
 | Ubuntu | dropped after 18.04 | 26.04 LTS | amd64 26.04 | iPXE + autoinstall | Needs 2 GB+ RAM, fetches ISO |
+| Ubuntu+KVM | — (amd64 only) | 26.04 LTS | amd64 26.04 | iPXE + autoinstall (ubuntu template) | KVM/libvirt host; needs VT-x/AMD-V |
+| Ubuntu+LAMP | — (amd64 only) | 26.04 LTS | amd64 26.04 | iPXE + autoinstall (ubuntu template) | Apache/MariaDB/PHP web server |
 | Arch | dropped 2017 | latest (rolling) | amd64 latest | iPXE + archiso script | Needs internet + 2 GB+ RAM |
 | Fedora | dropped after 30 | 45 | amd64 45 | iPXE + kickstart | Anaconda, 2 GB+ RAM |
 | Proxmox VE | — | 9.3 | amd64 9.3 | iPXE + answer.toml | Full hypervisor stack, 4 GB+ RAM |
@@ -87,7 +90,7 @@ syntax/render-checked, not hardware-tested — probe first.
 
 ### Router / DHCP
 
-For fourteen of the sixteen OSes the kit's dnsmasq runs in **proxyDHCP**
+For sixteen of the eighteen OSes the kit's dnsmasq runs in **proxyDHCP**
 mode: your router stays the DHCP server and hands out addresses as
 usual, while the kit only adds PXE boot information. They coexist
 without configuration changes.
@@ -157,7 +160,7 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 
 | Variable | Values | Default | Meaning |
 |---|---|---|---|
-| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` `slackware` `opensuse` `debian-kvm` `debian-lamp` | — (required) | Installer to serve |
+| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` `slackware` `opensuse` `debian-kvm` `debian-lamp` `ubuntu-kvm` `ubuntu-lamp` | — (required) | Installer to serve |
 | `--user NAME` | username | — (required) | Admin user created on the installed system (sudo/doas via wheel) |
 | `--password PASS` | password | — (required*) | That user's password. Prefer `PXE_PASSWORD` env (below) |
 | `PXE_PASSWORD` (env) | password | — (required*) | Same as `--password`, kept out of shell history: `sudo PXE_PASSWORD='...' ./switch.sh ...` |
@@ -236,6 +239,12 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh debian-lamp --user alice --install
 # Ubuntu 26.04 amd64
 sudo PXE_PASSWORD='yourpass' ./switch.sh ubuntu --user alice --arch amd64 --install
 
+# Ubuntu+KVM host template (amd64, VT-x/AMD-V; libvirt NAT autostart)
+sudo PXE_PASSWORD='yourpass' ./switch.sh ubuntu-kvm --user alice --install
+
+# Ubuntu+LAMP template (Apache/MariaDB/PHP)
+sudo PXE_PASSWORD='yourpass' ./switch.sh ubuntu-lamp --user alice --install
+
 # Arch (latest)
 sudo PXE_PASSWORD='yourpass' ./switch.sh arch --user alice --install
 
@@ -300,7 +309,7 @@ until you switch back to probe manually.
    answer file / install script) with your user, hash, hostname, and
    network choices, and serves them via TFTP + HTTP (port 8080;
    OpenBSD uses port 80 because its autoinstall hardcodes it).
-3. The target PXE-boots. For the fourteen proxyDHCP OSes, dnsmasq matches
+3. The target PXE-boots. For the sixteen proxyDHCP OSes, dnsmasq matches
    the client architecture and chainloads iPXE — `undionly.kpxe` for
    BIOS, `ipxe.efi` for UEFI — and iPXE fetches the installer kernel
    and answers over HTTP. For NetBSD/OpenBSD, dnsmasq answers DHCP
@@ -345,11 +354,12 @@ the target in the mode you want and leave `auto`.
   openssh; NixOS base config + openssh, no extra packages; Slackware
   curated `a/` base + `ap/` sudo/slackpkg + `n/` networking/openssh.
   Proxmox VE is the exception — a full hypervisor stack by design.
-  `debian-kvm` is Debian minimal plus the KVM host packages
-  (`qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients
-  bridge-utils virtinst cpu-checker`) and `debian-lamp` is Debian
-  minimal plus `apache2 mariadb-server php php-mysql
-  libapache2-mod-php`; `--packages` appends on top of either.
+  `debian-kvm`/`ubuntu-kvm` are Debian/Ubuntu minimal plus the KVM
+  host packages (`qemu-system-x86 qemu-utils libvirt-daemon-system
+  libvirt-clients bridge-utils virtinst cpu-checker`) and
+  `debian-lamp`/`ubuntu-lamp` are Debian/Ubuntu minimal plus
+  `apache2 mariadb-server php php-mysql libapache2-mod-php`;
+  `--packages` appends on top of any template.
 - **SSH access.** sshd installed and enabled at boot, password login
   for the admin user (plus your key if `--ssh-key` given), sudo/doas
   via the wheel group, and ssh explicitly allowed where a firewall is
@@ -461,6 +471,20 @@ by the distro's shim.
   localhost only by default (3306 is not exposed to the LAN). Run
   `mariadb-secure-installation` after first boot. Hostname defaults
   to `debian-lamp`. All other options work as for Debian.
+- **Ubuntu+KVM** (`ubuntu-kvm`) — a template on the Ubuntu sub-kit:
+  Ubuntu 26.04 minimal + KVM/libvirt host packages, admin user in
+  `libvirt` + `kvm` groups, `libvirtd` enabled, default NAT network
+  autostart. amd64 only (as Ubuntu); target needs VT-x/AMD-V in
+  firmware (verify with `kvm-ok`). Nested virtualization and IOMMU
+  not enabled by default. Hostname defaults to `ubuntu-kvm`.
+  `--firmware` must stay `auto`, as for Ubuntu.
+- **Ubuntu+LAMP** (`ubuntu-lamp`) — a template on the Ubuntu sub-kit:
+  Ubuntu minimal + `apache2`, `mariadb-server`, `php`, `php-mysql`,
+  `libapache2-mod-php` (mod_php; PHP 8.5 on Ubuntu 26.04).
+  `apache2`/`mariadb` enabled at boot, web root `/var/www/html`, no
+  firewall configured, MariaDB localhost-only by default. Run
+  `mariadb-secure-installation` after first boot. Hostname defaults
+  to `ubuntu-lamp`. All other options work as for Ubuntu.
 - **Proxmox VE** — the password becomes the **root** password (web UI
   on :8006 and SSH); `--user` is also created with sudo. The installer
   writes its DHCP lease out as static management config on `vmbr0`
@@ -587,6 +611,7 @@ pxe-os-switch/
 ├── debian/              #   config.env      defaults (release, timezone, ...)
 │                        #   (debian-kvm/debian-lamp templates reuse this folder)
 ├── ubuntu/              #   setup-server.sh renders + installs server config
+│                        #   (ubuntu-kvm/ubuntu-lamp templates reuse this folder)
 ├── arch/                #   templates/      dnsmasq / iPXE / answer templates
 ├── fedora/              #   *-pxe-watcher.sh (some OSes) install-state watcher
 ├── proxmox/

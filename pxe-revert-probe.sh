@@ -34,10 +34,13 @@ PXE_SUBNET='' PASSWORD_HASH_SHA512='' PASSWORD_HASH_BCRYPT='' KIT_DIR='' KVM_TEM
 # shellcheck disable=SC1090
 . "$state_file"
 
-# debian-kvm/debian-lamp are templates on the debian sub-kit
-# (no own directory).
+# debian-kvm/debian-lamp and ubuntu-kvm/ubuntu-lamp are templates on
+# the debian/ubuntu sub-kits (no own directory).
 setup_os=$OS
-case "$OS" in debian-kvm|debian-lamp) setup_os=debian;; esac
+case "$OS" in
+    debian-kvm|debian-lamp) setup_os=debian;;
+    ubuntu-kvm|ubuntu-lamp) setup_os=ubuntu;;
+esac
 if [ -z "$OS" ] || [ -z "$KIT_DIR" ] || [ ! -f "$KIT_DIR/$setup_os/setup-server.sh" ]; then
     echo "pxe-revert-probe: bad state (OS='$OS' KIT_DIR='$KIT_DIR'); keeping state/token, PXE left as-is" >&2
     exit 1

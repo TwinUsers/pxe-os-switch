@@ -60,3 +60,25 @@ Firmware: `--firmware` non-auto is refused — subiquity cannot force it.
 Boot the target in UEFI (GPT) or BIOS (MBR) mode; auto detects.
 
 SSH key: `--ssh-key FILE` (via switch.sh) installs the public key for the admin user; `--ssh-password-auth no` makes SSH key-only (requires --ssh-key).
+
+## ubuntu-kvm template
+
+`../switch.sh ubuntu-kvm --user alice --install` reuses this sub-kit
+(`KVM_TEMPLATE=1`): Ubuntu minimal plus `qemu-system-x86 qemu-utils
+libvirt-daemon-system libvirt-clients bridge-utils virtinst
+cpu-checker` in the autoinstall packages, admin user in `libvirt`+`kvm`
+groups, `libvirtd` enabled and the default NAT network set to
+autostart via late-commands. Hostname defaults to `ubuntu-kvm`.
+amd64 only; the target needs VT-x/AMD-V enabled in firmware (verify
+with `kvm-ok` after install). Nested virtualization and IOMMU are not
+enabled by default.
+
+## ubuntu-lamp template
+
+`../switch.sh ubuntu-lamp --user alice --install` reuses this sub-kit
+(`LAMP_TEMPLATE=1`): Ubuntu minimal plus `apache2 mariadb-server php
+php-mysql libapache2-mod-php` (mod_php; PHP 8.5 on 26.04), `apache2`
+and `mariadb` enabled via late-commands, web root `/var/www/html`.
+Hostname defaults to `ubuntu-lamp`. No firewall is configured: Apache
+listens on port 80, MariaDB binds localhost only by default (3306 not
+exposed). Run `mariadb-secure-installation` after first boot.

@@ -121,6 +121,10 @@ refuse "opensuse --arch i386" "amd64 only" \
     env PXE_PASSWORD=testpass bash ./switch.sh opensuse --user alice --arch i386
 refuse "debian-kvm --arch i386" "debian-kvm is amd64 only" \
     env PXE_PASSWORD=x bash ./switch.sh debian-kvm --user alice --arch i386
+refuse "ubuntu-kvm --arch i386" "Ubuntu dropped i386" \
+    env PXE_PASSWORD=x bash ./switch.sh ubuntu-kvm --user alice --arch i386
+refuse "ubuntu-lamp --firmware uefi" "cannot force firmware" \
+    env PXE_PASSWORD=x bash ./switch.sh ubuntu-lamp --user alice --firmware uefi
 refuse "opensuse --release 15.6" "must be 16.1, 16.0 or tumbleweed" \
     env PXE_PASSWORD=testpass bash ./switch.sh opensuse --user alice --release 15.6
 refuse "unknown option" "unknown option" \
@@ -287,6 +291,74 @@ if grep -q 'setup_os=debian; lamp_template=1' switch.sh \
     ok "debian-lamp wiring (switch/revert/setup hostname default, i386 allowed)"
 else
     bad "debian-lamp wiring (switch/revert/setup hostname default, i386 allowed)"
+fi
+
+echo "== ubuntu-kvm/ubuntu-lamp template renders (packages/services only in template mode)"
+# Simulate ubuntu setup render pipeline for user-data.in: package YAML
+# placeholders + __KVM_LINE__/__LAMP_LINE__/__LATE_COMMANDS_LINE__
+# conditionals (no callback URL, extra package htop appended).
+ubuntu_render() { # $1 = KVM_TEMPLATE 0|1, $2 = LAMP_TEMPLATE 0|1
+    kvm_yaml=; lamp_yaml=
+    if [ "$1" = 1 ]; then
+        kvm_yaml='    - qemu-system-x86\n    - qemu-utils\n    - libvirt-daemon-system\n    - libvirt-clients\n    - bridge-utils\n    - virtinst\n    - cpu-checker'
+    fi
+    if [ "$2" = 1 ]; then
+        lamp_yaml='    - apache2\n    - mariadb-server\n    - php\n    - php-mysql\n    - libapache2-mod-php'
+    fi
+    sed -e "s|__KVM_PACKAGES_YAML__|$kvm_yaml|g" \
+        -e "s|__LAMP_PACKAGES_YAML__|$lamp_yaml|g" \
+        -e "s|__EXTRA_PACKAGES_YAML__|    - htop|g" \
+        -e "s|__ADMIN_USER__|alice|g" \
+        ubuntu/templates/user-data.in \
+      | sed '/__SSH_KEY_LINE__/d; /__STATIC_LINE__/d; /__DOMAIN_LINE__/d; /__DISK_LINE__/d; /__SWAP_LINE__/d; /__PXE_DONE_LINE__/d' \
+      | sed 's| *__DHCP_LINE__||g; s| *__EXTRA_PACKAGES_LINE__||g' \
+      | if [ "$1" = 1 ]; then sed 's| *__KVM_LINE__||g'; else sed '/__KVM_LINE__/d'; fi \
+      | if [ "$2" = 1 ]; then sed 's| *__LAMP_LINE__||g'; else sed '/__LAMP_LINE__/d'; fi \
+      | if [ "$1" = 1 ] || [ "$2" = 1 ]; then sed 's| *__LATE_COMMANDS_LINE__||g'; else sed '/__LATE_COMMANDS_LINE__/d'; fi \
+      | sed 's/__[A-Z][A-Z0-9_]*__/dummy/g'
+}
+if ubuntu_render 1 0 > "$tmp/user-data-kvm.yaml" \
+   && grep -q '^    - qemu-system-x86$' "$tmp/user-data-kvm.yaml" \
+   && grep -q '^    - cpu-checker$' "$tmp/user-data-kvm.yaml" \
+   && grep -q '^    - htop$' "$tmp/user-data-kvm.yaml" \
+   && grep -q 'usermod -aG libvirt,kvm alice' "$tmp/user-data-kvm.yaml" \
+   && grep -q 'systemctl enable libvirtd' "$tmp/user-data-kvm.yaml" \
+   && grep -q 'virsh net-autostart default' "$tmp/user-data-kvm.yaml" \
+   && ! grep -qi 'apache2\|mariadb' "$tmp/user-data-kvm.yaml" \
+   && ! grep -q '__KVM\|__LATE' "$tmp/user-data-kvm.yaml"; then
+    ok "ubuntu-kvm user-data: KVM packages, groups, libvirtd, net-autostart, --packages appends"
+else
+    bad "ubuntu-kvm user-data: KVM packages, groups, libvirtd, net-autostart, --packages appends"
+fi
+if ubuntu_render 0 1 > "$tmp/user-data-lamp.yaml" \
+   && grep -q '^    - apache2$' "$tmp/user-data-lamp.yaml" \
+   && grep -q '^    - libapache2-mod-php$' "$tmp/user-data-lamp.yaml" \
+   && grep -q '^    - htop$' "$tmp/user-data-lamp.yaml" \
+   && grep -q 'systemctl enable apache2 mariadb' "$tmp/user-data-lamp.yaml" \
+   && ! grep -qi 'qemu\|libvirt' "$tmp/user-data-lamp.yaml" \
+   && ! grep -q '__LAMP\|__LATE' "$tmp/user-data-lamp.yaml"; then
+    ok "ubuntu-lamp user-data: LAMP packages, apache2+mariadb enabled, --packages appends"
+else
+    bad "ubuntu-lamp user-data: LAMP packages, apache2+mariadb enabled, --packages appends"
+fi
+if ubuntu_render 0 0 > "$tmp/user-data-plain.yaml" \
+   && grep -q '^    - openssh-server$' "$tmp/user-data-plain.yaml" \
+   && ! grep -q 'late-commands' "$tmp/user-data-plain.yaml" \
+   && ! grep -qi 'qemu\|libvirt\|virsh\|apache2\|mariadb' "$tmp/user-data-plain.yaml"; then
+    ok "plain ubuntu user-data unchanged (no KVM/LAMP packages, no late-commands)"
+else
+    bad "plain ubuntu user-data unchanged (no KVM/LAMP packages, no late-commands)"
+fi
+# Wiring: switch maps ubuntu-kvm/ubuntu-lamp to ubuntu setup with the
+# template flags, revert maps them back, hostname defaults in setup.
+if grep -q 'setup_os=ubuntu; kvm_template=1' switch.sh \
+   && grep -q 'setup_os=ubuntu; lamp_template=1' switch.sh \
+   && grep -q 'ubuntu-kvm|ubuntu-lamp) setup_os=ubuntu' pxe-revert-probe.sh \
+   && grep -q 'HOSTNAME=ubuntu-kvm' ubuntu/setup-server.sh \
+   && grep -q 'HOSTNAME=ubuntu-lamp' ubuntu/setup-server.sh; then
+    ok "ubuntu-kvm/ubuntu-lamp wiring (switch/revert/setup hostname defaults)"
+else
+    bad "ubuntu-kvm/ubuntu-lamp wiring (switch/revert/setup hostname defaults)"
 fi
 
 echo "== install-complete callback: watcher + revert simulation"

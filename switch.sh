@@ -9,7 +9,7 @@
 #                          [--packages a,b] [--timezone ZONE] [--keymap MAP]
 #                          [--locale LOC] [--domain NAME] [--swap SIZE|none]
 #                          [--filesystem ext4|xfs|btrfs]
-#   os: netbsd | alpine | debian | debian-kvm | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos | slackware | opensuse
+#   os: netbsd | alpine | debian | debian-kvm | debian-lamp | ubuntu | arch | fedora | proxmox | rocky | alma | openbsd | nixos | centos | slackware | opensuse
 #   default probe mode: installer boots, disk untouched
 #   --install: real install on next PXE boot, ERASES the target disk.
 #     By default the install is armed: the installer notifies the
@@ -76,8 +76,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
 done
-case "$os" in netbsd|alpine|debian|debian-kvm|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware|opensuse) ;;
-  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|debian-kvm|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware|opensuse --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install] [--keep-installing]" >&2; exit 1;;
+case "$os" in netbsd|alpine|debian|debian-kvm|debian-lamp|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware|opensuse) ;;
+  *) echo "usage: sudo ./switch.sh netbsd|alpine|debian|debian-kvm|debian-lamp|ubuntu|arch|fedora|proxmox|rocky|alma|openbsd|nixos|centos|slackware|opensuse --user NAME [--password PASS] [--arch i386|amd64] [--release X] [--firmware auto|bios|uefi] [--hostname NAME] [--ssh-key FILE] [--ssh-password-auth yes|no] [--ip A.B.C.D[/NN]] [--disk NAME] [--packages a,b] [--timezone ZONE] [--keymap MAP] [--locale LOC] [--domain NAME] [--swap SIZE|none] [--filesystem ext4|xfs|btrfs] [--install] [--keep-installing]" >&2; exit 1;;
 esac
 case "$arch" in i386|amd64) ;; *) echo "--arch must be i386 or amd64" >&2; exit 1;; esac
 case "$firmware" in auto|bios|uefi) ;; *) echo "--firmware must be auto, bios or uefi" >&2; exit 1;; esac
@@ -108,7 +108,7 @@ if [ "$ssh_password_auth" = no ] && [ -z "$ssh_pubkey" ]; then
   echo "--ssh-password-auth no requires --ssh-key (refusing to lock you out)" >&2; exit 1
 fi
 
-{ [ "$os" = alpine ] || [ "$os" = ubuntu ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ] || [ "$os" = slackware ] || [ "$os" = opensuse ] || [ "$os" = debian-kvm ]; } && [ $arch_set = 0 ] && arch=amd64
+{ [ "$os" = alpine ] || [ "$os" = ubuntu ] || [ "$os" = arch ] || [ "$os" = fedora ] || [ "$os" = proxmox ] || [ "$os" = rocky ] || [ "$os" = alma ] || [ "$os" = openbsd ] || [ "$os" = nixos ] || [ "$os" = centos ] || [ "$os" = slackware ] || [ "$os" = opensuse ] || [ "$os" = debian-kvm ] || [ "$os" = debian-lamp ]; } && [ $arch_set = 0 ] && arch=amd64
 # Arch availability per OS.
 case "$os:$arch" in
   proxmox:i386)
@@ -136,7 +136,7 @@ case "$os" in
   netbsd|openbsd)
     [ "$firmware" = uefi ] && fw_refuse "BIOS only (pxeboot + MBR install, both arches; UEFI PXE autoinstall is unverified here); boot the target in BIOS/CSM mode"
     ;;
-  alpine|debian|debian-kvm|slackware)
+  alpine|debian|debian-kvm|debian-lamp|slackware)
     if [ "$arch" = i386 ] && [ "$firmware" = uefi ]; then
       fw_refuse "i386 is BIOS only here (UEFI chainload is x86_64 iPXE); --firmware uefi not supported"
     fi
@@ -154,7 +154,7 @@ esac
 # Default releases; --release overrides.
 case "$os:$arch" in
   netbsd:*)  def=11.1;;   alpine:amd64) def=3.25.1;;  alpine:i386) def=3.18.12;;
-  debian:i386) def=12;;   debian:amd64) def=13;;   debian-kvm:*) def=13;;
+  debian:i386) def=12;;   debian:amd64) def=13;;   debian-kvm:*) def=13;;   debian-lamp:i386) def=12;;   debian-lamp:amd64) def=13;;
   ubuntu:*)  def=26.04;;  arch:*) def=latest;;  fedora:*) def=45;;  rocky:*) def=10;;  alma:*) def=10;;  proxmox:*) def=9.3;;  openbsd:*) def=8.0;;  nixos:*) def=26.11;;  centos:*) def=10;;  slackware:*) def=15.0;;  opensuse:*) def=16.1;;
 esac
 release=${release:-$def}
@@ -387,12 +387,14 @@ done
 # without mutating kit files or deleting served answers. In probe mode
 # setups redact the password hash in served configs.
 
-# debian-kvm is a template on the debian sub-kit: same setup and
-# templates, KVM_TEMPLATE=1 adds the KVM/libvirt packages and config.
-setup_os=$os; kvm_template=0
+# debian-kvm/debian-lamp are templates on the debian sub-kit: same
+# setup and templates, KVM_TEMPLATE=1 / LAMP_TEMPLATE=1 add the
+# KVM/libvirt or Apache/MariaDB/PHP packages and config.
+setup_os=$os; kvm_template=0; lamp_template=0
 if [ "$os" = debian-kvm ]; then setup_os=debian; kvm_template=1; fi
+if [ "$os" = debian-lamp ]; then setup_os=debian; lamp_template=1; fi
 echo "==> Setting up $os/$arch release $release PXE server (install=$install, user=$admin_user, firmware=$firmware${target_disk:+, disk=$target_disk})"
-if ! KVM_TEMPLATE=$kvm_template ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME=$hostname PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
+if ! KVM_TEMPLATE=$kvm_template LAMP_TEMPLATE=$lamp_template ARCH=$arch ALLOW_INSTALL=$install RELEASE=$release TARGET_MAC=$mac HOSTNAME=$hostname PXE_IP=$server_ip PXE_INTERFACE=$iface GATEWAY_IP=$gateway DNS_IP=$gateway \
   PXE_PREFIXLEN=$pxe_prefixlen PXE_NETMASK=$pxe_netmask PXE_SUBNET=$pxe_subnet TARGET_DISK=$target_disk \
   ADMIN_USER=$admin_user PASSWORD_HASH_SHA512=$hash_sha512 FIRMWARE=$firmware \
   PASSWORD_HASH_BCRYPT=$hash_bcrypt SSH_PUBKEY="$ssh_pubkey" SSH_PASSWORD_AUTH=$ssh_password_auth TARGET_IP_STATIC=$target_ip_static TARGET_PREFIXLEN=$target_prefixlen TARGET_NETMASK=$target_netmask \
@@ -430,6 +432,7 @@ if [ $armed = 1 ]; then
       printf 'SWAP_SIZE=%q\n' "$swap_size"
       printf 'FILESYSTEM=%q\n' "$opt_filesystem"
       printf 'KVM_TEMPLATE=%q\n' "$kvm_template"
+      printf 'LAMP_TEMPLATE=%q\n' "$lamp_template"
       printf 'SSH_PUBKEY=%q\n' "$ssh_pubkey"
       printf 'SSH_PASSWORD_AUTH=%q\n' "$ssh_password_auth"
       printf 'PXE_IP=%q\n' "$server_ip"
@@ -488,6 +491,7 @@ case "$os" in
   alpine) echo "Target: PXE -> iPXE menu auto-starts Alpine $release/$arch installer after 10s.";;
   debian) echo "Target: PXE -> iPXE -> Debian $release installer.";;
   debian-kvm) echo "Target: PXE -> iPXE -> Debian $release installer + KVM/libvirt (needs VT-x/AMD-V enabled in firmware; check with kvm-ok after install).";;
+  debian-lamp) echo "Target: PXE -> iPXE -> Debian $release installer + LAMP (Apache/MariaDB/PHP; web root /var/www/html, http://<target-ip>/ after install).";;
   ubuntu) echo "Target: PXE -> iPXE -> Ubuntu $release installer (needs 2GB+ RAM, fetches ISO).";;
   arch) echo "Target: PXE -> iPXE -> Arch live env ($release); install script auto-runs only with --install.";;
   fedora) echo "Target: PXE -> iPXE -> Fedora $release Anaconda (needs 2GB+ RAM, packages from Fedora mirror).";;

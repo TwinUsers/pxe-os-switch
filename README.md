@@ -1,6 +1,6 @@
 # PXE OS Switch
 
-Install fifteen different operating systems over PXE from one small Debian
+Install sixteen different operating systems over PXE from one small Debian
 server — pick an OS, PXE-boot the target, get a minimal system with SSH.
 
 `switch.sh` points the server at one OS installer at a time. Switching
@@ -15,8 +15,9 @@ or server IP. You supply the admin user and password on every run.
 
 ## Features
 
-- **Fifteen OSes** from one server: NetBSD, Alpine, Debian, Debian+KVM
-  (`debian-kvm` template), Ubuntu, Arch, Fedora, Proxmox VE, Rocky,
+- **Sixteen OSes** from one server: NetBSD, Alpine, Debian, Debian+KVM
+  (`debian-kvm` template), Debian+LAMP (`debian-lamp` template),
+  Ubuntu, Arch, Fedora, Proxmox VE, Rocky,
   AlmaLinux, CentOS Stream, OpenBSD, NixOS, Slackware, openSUSE
 - **Probe / install modes** — probe boots the installer with the disk
   untouched; `--install` makes the next PXE boot erase and install
@@ -48,6 +49,7 @@ or server IP. You supply the admin user and password on every run.
 | Alpine | 3.18.12 (EOL) | 3.25.1 | amd64 3.25.1 | iPXE + answer file, GRUB | i386 pinned to 3.18: newer needs SSE2 |
 | Debian | 12 bookworm | 13 trixie (13.8) | i386 12 | iPXE + preseed | 12 is the last i386 release |
 | Debian+KVM | — (amd64 only) | 13 trixie | amd64 13 | iPXE + preseed (debian template) | KVM/libvirt host; needs VT-x/AMD-V |
+| Debian+LAMP | 12 bookworm | 13 trixie | amd64 13 | iPXE + preseed (debian template) | Apache/MariaDB/PHP web server |
 | Ubuntu | dropped after 18.04 | 26.04 LTS | amd64 26.04 | iPXE + autoinstall | Needs 2 GB+ RAM, fetches ISO |
 | Arch | dropped 2017 | latest (rolling) | amd64 latest | iPXE + archiso script | Needs internet + 2 GB+ RAM |
 | Fedora | dropped after 30 | 45 | amd64 45 | iPXE + kickstart | Anaconda, 2 GB+ RAM |
@@ -85,7 +87,7 @@ syntax/render-checked, not hardware-tested — probe first.
 
 ### Router / DHCP
 
-For thirteen of the fifteen OSes the kit's dnsmasq runs in **proxyDHCP**
+For fourteen of the sixteen OSes the kit's dnsmasq runs in **proxyDHCP**
 mode: your router stays the DHCP server and hands out addresses as
 usual, while the kit only adds PXE boot information. They coexist
 without configuration changes.
@@ -155,7 +157,7 @@ no default user, password, MAC, hostname (except OS name), or server IP.
 
 | Variable | Values | Default | Meaning |
 |---|---|---|---|
-| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` `slackware` `opensuse` `debian-kvm` | — (required) | Installer to serve |
+| `<os>` | `netbsd` `alpine` `debian` `ubuntu` `arch` `fedora` `proxmox` `rocky` `alma` `centos` `openbsd` `nixos` `slackware` `opensuse` `debian-kvm` `debian-lamp` | — (required) | Installer to serve |
 | `--user NAME` | username | — (required) | Admin user created on the installed system (sudo/doas via wheel) |
 | `--password PASS` | password | — (required*) | That user's password. Prefer `PXE_PASSWORD` env (below) |
 | `PXE_PASSWORD` (env) | password | — (required*) | Same as `--password`, kept out of shell history: `sudo PXE_PASSWORD='...' ./switch.sh ...` |
@@ -228,6 +230,9 @@ sudo PXE_PASSWORD='yourpass' ./switch.sh debian --user alice --arch amd64 --inst
 # Debian+KVM host template (amd64, VT-x/AMD-V; libvirt NAT autostart)
 sudo PXE_PASSWORD='yourpass' ./switch.sh debian-kvm --user alice --install
 
+# Debian+LAMP template (Apache/MariaDB/PHP; --arch i386 for Debian 12)
+sudo PXE_PASSWORD='yourpass' ./switch.sh debian-lamp --user alice --install
+
 # Ubuntu 26.04 amd64
 sudo PXE_PASSWORD='yourpass' ./switch.sh ubuntu --user alice --arch amd64 --install
 
@@ -295,7 +300,7 @@ until you switch back to probe manually.
    answer file / install script) with your user, hash, hostname, and
    network choices, and serves them via TFTP + HTTP (port 8080;
    OpenBSD uses port 80 because its autoinstall hardcodes it).
-3. The target PXE-boots. For the thirteen proxyDHCP OSes, dnsmasq matches
+3. The target PXE-boots. For the fourteen proxyDHCP OSes, dnsmasq matches
    the client architecture and chainloads iPXE — `undionly.kpxe` for
    BIOS, `ipxe.efi` for UEFI — and iPXE fetches the installer kernel
    and answers over HTTP. For NetBSD/OpenBSD, dnsmasq answers DHCP
@@ -342,7 +347,9 @@ the target in the mode you want and leave `auto`.
   Proxmox VE is the exception — a full hypervisor stack by design.
   `debian-kvm` is Debian minimal plus the KVM host packages
   (`qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients
-  bridge-utils virtinst cpu-checker`); `--packages` appends on top.
+  bridge-utils virtinst cpu-checker`) and `debian-lamp` is Debian
+  minimal plus `apache2 mariadb-server php php-mysql
+  libapache2-mod-php`; `--packages` appends on top of either.
 - **SSH access.** sshd installed and enabled at boot, password login
   for the admin user (plus your key if `--ssh-key` given), sudo/doas
   via the wheel group, and ssh explicitly allowed where a firewall is
@@ -443,6 +450,17 @@ by the distro's shim.
   default. Hostname defaults to `debian-kvm`. All other options
   (`--disk`, `--ip`, `--ssh-key`, `--swap`, `--filesystem`, ...) work
   as for Debian.
+- **Debian+LAMP** (`debian-lamp`) — a template on the Debian sub-kit,
+  not a separate installer: Debian minimal + `apache2`,
+  `mariadb-server`, `php`, `php-mysql`, `libapache2-mod-php`
+  (mod_php; PHP 8.4 on Debian 13 amd64, 8.2 on Debian 12 i386 — both
+  arches work, amd64 is the default). `apache2` and `mariadb` are
+  enabled at boot; web root is `/var/www/html` with the default page,
+  so `http://<target-ip>/` answers after install. No firewall is
+  configured: Apache listens on port 80, while MariaDB binds
+  localhost only by default (3306 is not exposed to the LAN). Run
+  `mariadb-secure-installation` after first boot. Hostname defaults
+  to `debian-lamp`. All other options work as for Debian.
 - **Proxmox VE** — the password becomes the **root** password (web UI
   on :8006 and SSH); `--user` is also created with sudo. The installer
   writes its DHCP lease out as static management config on `vmbr0`
@@ -567,7 +585,7 @@ pxe-os-switch/
 ├── netbsd/              # one folder per OS, each with:
 ├── alpine/              #   README.md       per-OS notes and caveats
 ├── debian/              #   config.env      defaults (release, timezone, ...)
-│                        #   (debian-kvm template reuses this folder)
+│                        #   (debian-kvm/debian-lamp templates reuse this folder)
 ├── ubuntu/              #   setup-server.sh renders + installs server config
 ├── arch/                #   templates/      dnsmasq / iPXE / answer templates
 ├── fedora/              #   *-pxe-watcher.sh (some OSes) install-state watcher

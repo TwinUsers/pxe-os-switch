@@ -12,6 +12,10 @@
 #     packages (qemu-system-x86, libvirt, virtinst, ...), admin user
 #     in libvirt+kvm groups, libvirtd enabled, default NAT network
 #     autostart. amd64 only; target needs VT-x/AMD-V in firmware.
+#   LAMP_TEMPLATE=1 (switch.sh debian-lamp): same install plus
+#     apache2, mariadb-server, php, php-mysql, libapache2-mod-php;
+#     apache2+mariadb enabled, web root /var/www/html. Both arches
+#     (amd64 Debian 13/PHP 8.4, i386 Debian 12/PHP 8.2).
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ARCH=${ARCH:-amd64}
@@ -22,6 +26,7 @@ PXE_IP_ENV=${PXE_IP:-}; PXE_INTERFACE_ENV=${PXE_INTERFACE:-}; HOSTNAME_ENV=${HOS
 PXE_NETMASK_ENV=${PXE_NETMASK:-}; PXE_SUBNET_ENV=${PXE_SUBNET:-}; PXE_PREFIXLEN_ENV=${PXE_PREFIXLEN:-}
 TARGET_DISK_ENV=${TARGET_DISK:-}
 KVM_TEMPLATE=${KVM_TEMPLATE:-0}
+LAMP_TEMPLATE=${LAMP_TEMPLATE:-0}
 EXTRA_PACKAGES_ENV=${EXTRA_PACKAGES:-}; TIMEZONE_ENV=${TIMEZONE:-}; KEYMAP_ENV=${KEYMAP:-}
 LOCALE_ENV=${LOCALE:-}; DOMAIN_ENV=${DOMAIN:-}; SWAP_SIZE_ENV=${SWAP_SIZE:-}; FILESYSTEM_ENV=${FILESYSTEM:-}
 . "$script_dir/config.env"
@@ -31,8 +36,11 @@ PXE_INTERFACE=${PXE_INTERFACE_ENV:-${PXE_INTERFACE:-}}
 # --hostname (env) wins over config.env default.
 [ -n "$HOSTNAME_ENV" ] && HOSTNAME=$HOSTNAME_ENV
 case "$KVM_TEMPLATE" in 0|1) ;; *) echo "ERROR: KVM_TEMPLATE must be 0 or 1" >&2; exit 1;; esac
-# debian-kvm template default hostname (explicit --hostname still wins).
+case "$LAMP_TEMPLATE" in 0|1) ;; *) echo "ERROR: LAMP_TEMPLATE must be 0 or 1" >&2; exit 1;; esac
+if [ "$KVM_TEMPLATE" = 1 ] && [ "$LAMP_TEMPLATE" = 1 ]; then echo "ERROR: KVM_TEMPLATE and LAMP_TEMPLATE are mutually exclusive" >&2; exit 1; fi
+# Template default hostnames (explicit --hostname still wins).
 if [ "$KVM_TEMPLATE" = 1 ] && [ -z "$HOSTNAME_ENV" ]; then HOSTNAME=debian-kvm; fi
+if [ "$LAMP_TEMPLATE" = 1 ] && [ -z "$HOSTNAME_ENV" ]; then HOSTNAME=debian-lamp; fi
 # Detected LAN prefix from switch.sh env wins over config.env's baked
 # PXE_NETMASK=255.255.255.0 and over any /24 subnet derivation.
 [ -n "$PXE_NETMASK_ENV" ] && PXE_NETMASK=$PXE_NETMASK_ENV
@@ -175,6 +183,13 @@ KVM_PACKAGES_SPACE=
 if [ "$KVM_TEMPLATE" = 1 ]; then
     KVM_PACKAGES_SPACE=' qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst cpu-checker'
 fi
+# LAMP packages (Debian 12/13 names; php/libapache2-mod-php/php-mysql
+# are version-tracking metapackages: PHP 8.2 on 12, 8.4 on 13).
+# --packages appends on top.
+LAMP_PACKAGES_SPACE=
+if [ "$LAMP_TEMPLATE" = 1 ]; then
+    LAMP_PACKAGES_SPACE=' apache2 mariadb-server php php-mysql libapache2-mod-php'
+fi
 # Root filesystem for the expert recipe (atomic default is ext4).
 ROOT_FILESYSTEM=${FILESYSTEM:-ext4}
 # Recipe name: atomic untouched unless SWAP_SIZE forces expert_recipe.
@@ -289,6 +304,7 @@ render() {
         -e "s|__DOMAIN__|$(sed_escape "$DOMAIN")|g" \
         -e "s|__EXTRA_PACKAGES_SPACE__|$(sed_escape "$EXTRA_PACKAGES_SPACE")|g" \
         -e "s|__KVM_PACKAGES_SPACE__|$(sed_escape "$KVM_PACKAGES_SPACE")|g" \
+        -e "s|__LAMP_PACKAGES_SPACE__|$(sed_escape "$LAMP_PACKAGES_SPACE")|g" \
         -e "s|__FILESYSTEM__|$(sed_escape "$FILESYSTEM")|g" \
         -e "s|__ROOT_FILESYSTEM__|$(sed_escape "$ROOT_FILESYSTEM")|g" \
         -e "s|__RECIPE_NAME__|$(sed_escape "$RECIPE_NAME")|g" \
@@ -302,7 +318,8 @@ render() {
              | { if [ "$EFF_FIRMWARE" != bios ]; then sed 's| *__ESP_LINE__||g'; else sed '/__ESP_LINE__/d'; fi; } \
              | { if [ "$EFF_FIRMWARE" != uefi ]; then sed 's| *__BIOSGRUB_LINE__||g'; else sed '/__BIOSGRUB_LINE__/d'; fi; } \
              | { if [ -n "$PXE_DONE_URL" ]; then sed 's| *__PXE_DONE_LINE__||g'; else sed '/__PXE_DONE_LINE__/d'; fi; } \
-             | { if [ "$KVM_TEMPLATE" = 1 ]; then sed 's| *__KVM_LINE__||g'; else sed '/__KVM_LINE__/d'; fi; } > "$2"
+             | { if [ "$KVM_TEMPLATE" = 1 ]; then sed 's| *__KVM_LINE__||g'; else sed '/__KVM_LINE__/d'; fi; } \
+             | { if [ "$LAMP_TEMPLATE" = 1 ]; then sed 's| *__LAMP_LINE__||g'; else sed '/__LAMP_LINE__/d'; fi; } > "$2"
 }
 
 log "Rendering boot script, preseeds and configs"
@@ -357,7 +374,7 @@ systemctl restart dnsmasq nginx
 
 cat <<EOF
 
-Debian PXE server is up: $SUITE $ARCH, ALLOW_INSTALL=$ALLOW_INSTALL, user=$ADMIN_USER, KVM_TEMPLATE=$KVM_TEMPLATE
+Debian PXE server is up: $SUITE $ARCH, ALLOW_INSTALL=$ALLOW_INSTALL, user=$ADMIN_USER, KVM_TEMPLATE=$KVM_TEMPLATE, LAMP_TEMPLATE=$LAMP_TEMPLATE
 Watch progress: journalctl -u dnsmasq -f; tail -f /var/log/nginx/debian-pxe-access.log
 
 PXE-boot the target. iPXE loads the installer kernel+initrd over HTTP.
@@ -376,4 +393,8 @@ if [ "$KVM_TEMPLATE" = 1 ]; then
     echo "KVM host: libvirtd enabled, default NAT network autostart, $ADMIN_USER in libvirt+kvm groups."
     echo "Needs VT-x/AMD-V enabled in target firmware - verify after install: kvm-ok; virsh net-list --all"
     echo "Nested virtualization and IOMMU are NOT enabled by default (kernel cmdline / module options if you want them)."
+fi
+if [ "$LAMP_TEMPLATE" = 1 ]; then
+    echo "LAMP: apache2+mariadb enabled, web root /var/www/html (default page), PHP via mod_php."
+    echo "No firewall is configured: Apache listens on port 80; MariaDB binds localhost only by default (3306 not exposed). Run mariadb-secure-installation after first boot."
 fi

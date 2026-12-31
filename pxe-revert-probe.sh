@@ -30,13 +30,14 @@ TARGET_IP_STATIC='' TARGET_PREFIXLEN='' TARGET_NETMASK='' FIRMWARE=''
 TARGET_DISK='' EXTRA_PACKAGES='' TIMEZONE='' KEYMAP='' LOCALE='' DOMAIN=''
 SWAP_SIZE='' FILESYSTEM='' SSH_PUBKEY='' SSH_PASSWORD_AUTH=''
 PXE_IP='' PXE_INTERFACE='' GATEWAY_IP='' PXE_PREFIXLEN='' PXE_NETMASK=''
-PXE_SUBNET='' PASSWORD_HASH_SHA512='' PASSWORD_HASH_BCRYPT='' KIT_DIR='' KVM_TEMPLATE=''
+PXE_SUBNET='' PASSWORD_HASH_SHA512='' PASSWORD_HASH_BCRYPT='' KIT_DIR='' KVM_TEMPLATE='' LAMP_TEMPLATE=''
 # shellcheck disable=SC1090
 . "$state_file"
 
-# debian-kvm is a template on the debian sub-kit (no own directory).
+# debian-kvm/debian-lamp are templates on the debian sub-kit
+# (no own directory).
 setup_os=$OS
-[ "$OS" = debian-kvm ] && setup_os=debian
+case "$OS" in debian-kvm|debian-lamp) setup_os=debian;; esac
 if [ -z "$OS" ] || [ -z "$KIT_DIR" ] || [ ! -f "$KIT_DIR/$setup_os/setup-server.sh" ]; then
     echo "pxe-revert-probe: bad state (OS='$OS' KIT_DIR='$KIT_DIR'); keeping state/token, PXE left as-is" >&2
     exit 1
@@ -44,7 +45,7 @@ fi
 
 echo "pxe-revert-probe: install complete; reverting $OS PXE to probe (ALLOW_INSTALL=0)"
 # shellcheck disable=SC2097,SC2098 # DNS_IP is the gateway by design
-if ALLOW_INSTALL=0 PXE_DONE_URL='' KVM_TEMPLATE="$KVM_TEMPLATE" \
+if ALLOW_INSTALL=0 PXE_DONE_URL='' KVM_TEMPLATE="$KVM_TEMPLATE" LAMP_TEMPLATE="$LAMP_TEMPLATE" \
     ARCH="$ARCH" RELEASE="$RELEASE" ADMIN_USER="$ADMIN_USER" \
     HOSTNAME="$HOSTNAME" TARGET_MAC="$TARGET_MAC" \
     TARGET_IP_STATIC="$TARGET_IP_STATIC" \

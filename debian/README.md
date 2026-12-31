@@ -65,3 +65,17 @@ needs VT-x/AMD-V enabled in firmware; check with `kvm-ok` and
 `virsh net-list --all` after install. Nested virtualization and
 IOMMU are not enabled by default. `--packages` appends on top; all
 other switch options behave as for plain Debian.
+
+## debian-lamp template
+
+`../switch.sh debian-lamp --user alice --install` reuses this sub-kit
+with `LAMP_TEMPLATE=1`: Debian minimal plus `apache2 mariadb-server
+php php-mysql libapache2-mod-php` (version-tracking metapackages:
+PHP 8.4 on Debian 13 amd64, PHP 8.2 on Debian 12 i386 — both arches
+work, amd64/13 is the default), `apache2` and `mariadb` enabled at
+boot, web root `/var/www/html` with the default page. Hostname
+defaults to `debian-lamp`. No firewall is configured: Apache listens
+on port 80; MariaDB binds localhost only by default, so 3306 is not
+exposed to the LAN. Run `mariadb-secure-installation` after first
+boot. `--packages` appends on top; all other switch options behave
+as for plain Debian.

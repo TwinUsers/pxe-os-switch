@@ -84,7 +84,7 @@ d-i partman-md/confirm boolean true
 d-i partman-lvm/confirm boolean true
 
 d-i pkgsel/run_tasksel boolean false
-d-i pkgsel/include string openssh-server sudo__KVM_PACKAGES_SPACE____EXTRA_PACKAGES_SPACE__
+d-i pkgsel/include string openssh-server sudo__KVM_PACKAGES_SPACE____LAMP_PACKAGES_SPACE____EXTRA_PACKAGES_SPACE__
 d-i pkgsel/upgrade select none
 popularity-contest popularity-contest/participate boolean false
 
@@ -132,5 +132,6 @@ d-i preseed/late_command string \
   in-target virsh net-autostart default || \ __KVM_LINE__
     { mkdir -p /target/etc/libvirt/qemu/networks/autostart; \ __KVM_LINE__
       ln -sf ../default.xml /target/etc/libvirt/qemu/networks/autostart/default.xml; }; \ __KVM_LINE__
+  in-target systemctl enable apache2 mariadb; \ __LAMP_LINE__
   wget -q -T 5 -O /dev/null '__PXE_DONE_URL__' || true; \ __PXE_DONE_LINE__
   true

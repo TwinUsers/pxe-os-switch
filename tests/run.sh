@@ -215,10 +215,12 @@ kvm_render() { # $1 = KVM_TEMPLATE 0|1
         kvm_pkgs=
     fi
     sed -e "s|__KVM_PACKAGES_SPACE__|$kvm_pkgs|g" \
+        -e "s|__LAMP_PACKAGES_SPACE__||g" \
         -e "s|__EXTRA_PACKAGES_SPACE__| htop|g" \
         -e "s|__ADMIN_USER__|alice|g" \
         debian/templates/preseed.cfg.in \
       | if [ "$1" = 1 ]; then sed 's| *__KVM_LINE__||g'; else sed '/__KVM_LINE__/d'; fi \
+      | sed '/__LAMP_LINE__/d' \
       | sed 's/__[A-Z][A-Z0-9_]*__/dummy/g'
 }
 if kvm_render 1 > "$tmp/preseed-kvm.cfg" \
@@ -233,10 +235,10 @@ else
 fi
 if kvm_render 0 > "$tmp/preseed-plain.cfg" \
    && grep -q 'pkgsel/include string openssh-server sudo htop' "$tmp/preseed-plain.cfg" \
-   && ! grep -qi 'qemu\|libvirt\|virsh\|kvm' "$tmp/preseed-plain.cfg"; then
-    ok "plain debian preseed unchanged (no KVM packages/groups)"
+   && ! grep -qi 'qemu\|libvirt\|virsh\|kvm\|apache2\|mariadb' "$tmp/preseed-plain.cfg"; then
+    ok "plain debian preseed unchanged (no KVM/LAMP packages/groups)"
 else
-    bad "plain debian preseed unchanged (no KVM packages/groups)"
+    bad "plain debian preseed unchanged (no KVM/LAMP packages/groups)"
 fi
 # Wiring: switch maps debian-kvm to debian setup with KVM_TEMPLATE=1,
 # revert maps it back, hostname default is debian-kvm in the setup.
@@ -247,6 +249,44 @@ if grep -q 'setup_os=debian; kvm_template=1' switch.sh \
     ok "debian-kvm wiring (switch/revert/setup hostname default)"
 else
     bad "debian-kvm wiring (switch/revert/setup hostname default)"
+fi
+
+echo "== debian-lamp template render (packages/services only in LAMP mode)"
+lamp_render() { # $1 = LAMP_TEMPLATE 0|1
+    if [ "$1" = 1 ]; then
+        lamp_pkgs=' apache2 mariadb-server php php-mysql libapache2-mod-php'
+    else
+        lamp_pkgs=
+    fi
+    sed -e "s|__KVM_PACKAGES_SPACE__||g" \
+        -e "s|__LAMP_PACKAGES_SPACE__|$lamp_pkgs|g" \
+        -e "s|__EXTRA_PACKAGES_SPACE__| htop|g" \
+        -e "s|__ADMIN_USER__|alice|g" \
+        debian/templates/preseed.cfg.in \
+      | sed '/__KVM_LINE__/d' \
+      | if [ "$1" = 1 ]; then sed 's| *__LAMP_LINE__||g'; else sed '/__LAMP_LINE__/d'; fi \
+      | sed 's/__[A-Z][A-Z0-9_]*__/dummy/g'
+}
+if lamp_render 1 > "$tmp/preseed-lamp.cfg" \
+   && grep -q 'pkgsel/include string openssh-server sudo apache2 mariadb-server php php-mysql libapache2-mod-php htop' "$tmp/preseed-lamp.cfg" \
+   && grep -q 'systemctl enable apache2 mariadb' "$tmp/preseed-lamp.cfg" \
+   && ! grep -qi 'qemu\|libvirt' "$tmp/preseed-lamp.cfg" \
+   && ! grep -q '__LAMP' "$tmp/preseed-lamp.cfg"; then
+    ok "debian-lamp preseed: LAMP packages, apache2+mariadb enabled, --packages appends"
+else
+    bad "debian-lamp preseed: LAMP packages, apache2+mariadb enabled, --packages appends"
+fi
+# Wiring: switch maps debian-lamp to debian setup with LAMP_TEMPLATE=1
+# (both arches: no i386 refusal, default amd64), revert maps it back,
+# hostname default is debian-lamp in the setup.
+if grep -q 'setup_os=debian; lamp_template=1' switch.sh \
+   && grep -q 'LAMP_TEMPLATE=' switch.sh \
+   && grep -q 'debian-lamp' pxe-revert-probe.sh \
+   && grep -q 'HOSTNAME=debian-lamp' debian/setup-server.sh \
+   && ! grep -q 'debian-lamp is amd64 only' switch.sh; then
+    ok "debian-lamp wiring (switch/revert/setup hostname default, i386 allowed)"
+else
+    bad "debian-lamp wiring (switch/revert/setup hostname default, i386 allowed)"
 fi
 
 echo "== install-complete callback: watcher + revert simulation"

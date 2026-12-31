@@ -173,7 +173,7 @@ hash_sha512='' hash_bcrypt=''
 if [ -n "$password" ]; then
   hash_sha512=$(printf %s "$password" | openssl passwd -6 -stdin) || {
     echo "openssl passwd -6 failed; cannot hash password" >&2; exit 1; }
-  if [ "$os" = netbsd ] || [ "$os" = openbsd ] || [ "$os" = ]; then
+  if [ "$os" = netbsd ] || [ "$os" = openbsd ]; then
     # NetBSD/OpenBSD want bcrypt. python3 crypt (blowfish), else htpasswd.
     hash_bcrypt=$(PXE_PW=$password python3 -c '
 import crypt, os, sys

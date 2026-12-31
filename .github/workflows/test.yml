@@ -22,10 +22,47 @@ jobs:
         run: bash ./tests/run.sh
 
       - name: Build tarball
-        run: tar czf /tmp/pxe-os-switch.tar.gz --exclude=.git .
+        run: |
+          mkdir -p /tmp/stage/pxe-os-switch
+          tar cf - --exclude=.git . | tar xf - -C /tmp/stage/pxe-os-switch
+          tar czf /tmp/pxe-os-switch.tar.gz -C /tmp/stage pxe-os-switch
+          cd /tmp && sha256sum pxe-os-switch.tar.gz > pxe-os-switch.tar.gz.sha256
 
       - name: Upload tarball
         uses: actions/upload-artifact@v5
         with:
           name: pxe-os-switch
-          path: /tmp/pxe-os-switch.tar.gz
+          path: |
+            /tmp/pxe-os-switch.tar.gz
+            /tmp/pxe-os-switch.tar.gz.sha256
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build tarball
+        run: |
+          mkdir -p /tmp/stage/pxe-os-switch
+          tar cf - --exclude=.git . | tar xf - -C /tmp/stage/pxe-os-switch
+          tar czf /tmp/pxe-os-switch.tar.gz -C /tmp/stage pxe-os-switch
+          cd /tmp && sha256sum pxe-os-switch.tar.gz > pxe-os-switch.tar.gz.sha256
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag already exists, skipping"
+            exit 0
+          fi
+          gh release create "$tag" \
+            /tmp/pxe-os-switch.tar.gz \
+            /tmp/pxe-os-switch.tar.gz.sha256 \
+            --title "pxe-os-switch $tag" \
+            --notes "Automated release from commit $GITHUB_SHA. Tests passed. Verify with: sha256sum -c pxe-os-switch.tar.gz.sha256"
